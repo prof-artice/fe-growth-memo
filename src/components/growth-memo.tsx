@@ -1,0 +1,687 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Mic, RotateCcw, Search } from "lucide-react";
+import {
+  KAI_ROSTER,
+  STAT_LEAD,
+  STAT_REAR,
+  STATS,
+  emptyGrowth,
+  growthRate,
+  growthTable,
+  matchesQuery,
+  matchSpokenName,
+  normalizeSpeech,
+  sanitizeGrowth,
+  skipLevel,
+  type Growth,
+  type StatId,
+  type Unit,
+} from "@/lib/growth";
+
+const STORAGE_KEY = "fe-kai-growth-v1";
+
+type SaveState = {
+  active: string;
+  records: Record<string, Growth[]>;
+  extras: Unit[];
+};
+
+type UndoSnap = {
+  label: string;
+  state: SaveState;
+  editing: number | null;
+  draft: Growth;
+};
+
+type InstallPrompt = Event & {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+};
+
+const INITIAL: SaveState = {
+  active: KAI_ROSTER[0]?.name ?? "カイ",
+  records: {},
+  extras: [],
+};
+
+function loadSave(): SaveState {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return INITIAL;
+    const parsed = JSON.parse(raw) as Partial<SaveState>;
+    const records: Record<string, Growth[]> = {};
+    if (parsed.records && typeof parsed.records === "object") {
+      for (const [name, rows] of Object.entries(parsed.records)) {
+        if (!Array.isArray(rows)) continue;
+        records[name] = rows.map(sanitizeGrowth).filter((row): row is Growth => row !== null);
+      }
+    }
+    const extras = Array.isArray(parsed.extras)
+      ? parsed.extras.filter(
+          (unit): unit is Unit =>
+            !!unit && typeof unit === "object" && typeof unit.name === "string" && Array.isArray(unit.readings),
+        )
+      : [];
+    return {
+      active: typeof parsed.active === "string" ? parsed.active : INITIAL.active,
+      records,
+      extras,
+    };
+  } catch {
+    return INITIAL;
+  }
+}
+
+type SpeechRecLike = {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  onresult: ((ev: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => void) | null;
+  onerror: ((ev: { error: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+};
+
+function speechCtor(): (new () => SpeechRecLike) | null {
+  if (typeof window === "undefined") return null;
+  const w = window as Window & {
+    webkitSpeechRecognition?: new () => SpeechRecLike;
+    SpeechRecognition?: new () => SpeechRecLike;
+  };
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
+}
+
+function grewLabel(row: Growth): string {
+  const names = STATS.filter((stat) => row[stat.id]).map((stat) => stat.label);
+  return names.length ? names.join("・") : "成長なし";
+}
+
+function isIosBrowser() {
+  const ua = navigator.userAgent;
+  const touchMac = navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
+  return /iPad|iPhone|iPod/.test(ua) || touchMac;
+}
+
+function isAndroidBrowser() {
+  return /Android/i.test(navigator.userAgent);
+}
+
+function isStandalone() {
+  return (
+    window.matchMedia("(display-mode: standalone)").matches ||
+    (navigator as Navigator & { standalone?: boolean }).standalone === true
+  );
+}
+
+export function GrowthMemo() {
+  const [ready, setReady] = useState(false);
+  const [state, setState] = useState<SaveState>(INITIAL);
+  const [draft, setDraft] = useState<Growth>(emptyGrowth);
+  const [editing, setEditing] = useState<number | null>(null);
+  const [query, setQuery] = useState("");
+  const [listening, setListening] = useState(false);
+  const [voiceNote, setVoiceNote] = useState("");
+  const [undo, setUndo] = useState<UndoSnap | null>(null);
+  const [offline, setOffline] = useState(false);
+  const [iosHint, setIosHint] = useState(false);
+  const [androidHint, setAndroidHint] = useState(false);
+  const [installEvent, setInstallEvent] = useState<InstallPrompt | null>(null);
+  const recRef = useRef<SpeechRecLike | null>(null);
+
+  useEffect(() => {
+    setState(loadSave());
+    setReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (!ready) return;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  }, [state, ready]);
+
+  useEffect(() => {
+    return () => {
+      try {
+        recRef.current?.stop();
+      } catch {
+        /* already stopped */
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const standalone = isStandalone();
+    setOffline(!navigator.onLine);
+    setIosHint(isIosBrowser() && !standalone);
+    setAndroidHint(isAndroidBrowser() && !standalone);
+    const onOffline = () => setOffline(true);
+    const onOnline = () => setOffline(false);
+    const onPrompt = (event: Event) => {
+      event.preventDefault();
+      setInstallEvent(event as InstallPrompt);
+    };
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("beforeinstallprompt", onPrompt);
+    if (import.meta.env.PROD && "serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
+    return () => {
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("beforeinstallprompt", onPrompt);
+    };
+  }, []);
+
+  const units = useMemo(() => [...KAI_ROSTER, ...state.extras], [state.extras]);
+  const levels = state.records[state.active] ?? [];
+  const visible = units.filter((unit) => matchesQuery(unit, query));
+  const voiceOptions = voiceNote.startsWith("候補:")
+    ? voiceNote.replace("候補:", "").split("・").filter(Boolean)
+    : [];
+  const shown = voiceOptions.length ? visible.filter((unit) => voiceOptions.includes(unit.name)) : visible;
+
+  function remember(label: string, next: SaveState, nextEditing: number | null = editing, nextDraft: Growth = draft) {
+    setUndo({ label, state, editing, draft });
+    setState(next);
+    setEditing(nextEditing);
+    setDraft(nextDraft);
+  }
+
+  function selectUnit(name: string) {
+    setState((current) => ({ ...current, active: name }));
+    setEditing(null);
+    setDraft(emptyGrowth());
+    setQuery("");
+    setVoiceNote("");
+  }
+
+  function toggleStat(id: StatId) {
+    if (editing === null) {
+      setDraft((current) => ({ ...current, [id]: !current[id] }));
+      return;
+    }
+    setState((current) => {
+      const rows = (current.records[current.active] ?? []).map((row) => ({ ...row }));
+      const row = rows[editing];
+      if (!row) return current;
+      rows[editing] = { ...row, [id]: !row[id] };
+      return { ...current, records: { ...current.records, [current.active]: rows } };
+    });
+  }
+
+  function recordLevel() {
+    const nextRows = [...levels, { ...draft }];
+    remember(
+      `${nextRows.length}回目を記録しました`,
+      { ...state, records: { ...state.records, [state.active]: nextRows } },
+      null,
+      emptyGrowth(),
+    );
+  }
+
+  function skipSelected() {
+    if (editing === null) return;
+    const removed = editing + 1;
+    const nextRows = skipLevel(levels, editing);
+    remember(
+      `${removed}回目を消し、以降を前へ詰めました`,
+      { ...state, records: { ...state.records, [state.active]: nextRows } },
+      null,
+      emptyGrowth(),
+    );
+  }
+
+  function restoreUndo() {
+    if (!undo) return;
+    setState(undo.state);
+    setEditing(undo.editing);
+    setDraft(undo.draft);
+    setUndo(null);
+  }
+
+  function addFromQuery() {
+    const name = query.trim();
+    if (!name) return;
+    if (units.some((unit) => unit.name === name)) {
+      selectUnit(name);
+      return;
+    }
+    const extra = { name, readings: [normalizeSpeech(name)] };
+    setUndo({ label: `${name}を追加しました`, state, editing, draft });
+    setState((current) => ({
+      ...current,
+      active: name,
+      extras: [...current.extras, extra],
+    }));
+    setEditing(null);
+    setDraft(emptyGrowth());
+    setQuery("");
+    setVoiceNote("");
+  }
+
+  function applyTranscript(text: string, isFinal: boolean) {
+    setQuery(text);
+    const hit = matchSpokenName(text, units);
+    if (!isFinal) {
+      setVoiceNote(hit.unique ? `聞き取り: ${hit.unique}` : text);
+      return;
+    }
+    if (hit.unique) {
+      selectUnit(hit.unique);
+      setVoiceNote(`${hit.unique}に切り替えました`);
+      return;
+    }
+    if (hit.options.length > 1) {
+      setVoiceNote(`候補:${hit.options.join("・")}`);
+      return;
+    }
+    setVoiceNote(text ? `「${text}」に一致する名前がありません` : "聞き取れませんでした");
+  }
+
+  function toggleMic() {
+    if (listening) {
+      try {
+        recRef.current?.stop();
+      } catch {
+        setListening(false);
+      }
+      return;
+    }
+    const Ctor = speechCtor();
+    if (!Ctor) {
+      setVoiceNote("このブラウザは音声入力に対応していません");
+      return;
+    }
+    if (!navigator.onLine) {
+      setVoiceNote("オフライン中は音声切替が使えません。名前を入力してください");
+      return;
+    }
+    const rec = new Ctor();
+    rec.lang = "ja-JP";
+    rec.interimResults = true;
+    rec.continuous = false;
+    rec.onresult = (event) => {
+      let text = "";
+      let isFinal = false;
+      for (let i = event.resultIndex; i < event.results.length; i += 1) {
+        const piece = event.results[i];
+        if (!piece) continue;
+        text += piece[0].transcript;
+        if (piece.isFinal) isFinal = true;
+      }
+      applyTranscript(text, isFinal);
+    };
+    rec.onerror = (event) => {
+      if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+        setVoiceNote("マイクが許可されていません。名前を入力してください");
+      } else if (event.error === "no-speech") {
+        setVoiceNote("声が聞こえませんでした");
+      } else if (event.error !== "aborted") {
+        setVoiceNote("音声認識を開始できませんでした");
+      }
+      setListening(false);
+    };
+    rec.onend = () => setListening(false);
+    recRef.current = rec;
+    setVoiceNote("聞いています…");
+    setListening(true);
+    try {
+      rec.start();
+    } catch {
+      setListening(false);
+      setVoiceNote("音声認識を開始できませんでした");
+    }
+  }
+
+  function saveTable(kind: "csv" | "tsv") {
+    const separator = kind === "csv" ? "," : "\t";
+    const text = growthTable(
+      state.records,
+      units.map((unit) => unit.name),
+      separator,
+    );
+    const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = kind === "csv" ? "成長記録.csv" : "成長記録.tsv";
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  const activeRow = editing === null ? draft : (levels[editing] ?? draft);
+  const nextIndex = levels.length + 1;
+
+  return (
+    <main className="mx-auto min-h-dvh w-full max-w-3xl px-4 pb-16 pt-4">
+      <header className="border-b border-border pb-4">
+        <p className="text-xs font-medium tracking-widest text-muted">FEメモ · カイ編</p>
+        <h1 className="font-display text-3xl font-bold text-fg">成長記録</h1>
+        <p className="mt-1 text-sm text-muted">伸びた能力だけ押して、記録。名簿はカイ編のA列です。</p>
+        <p className="mt-2 text-xs text-muted">
+          {offline
+            ? "オフラインです。記録はこの端末に残っているので、このまま続けられます。"
+            : "一度開いておけば、電波がなくても記録できます。"}
+        </p>
+        {installEvent ? (
+          <button
+            type="button"
+            onClick={() => {
+              const pending = installEvent;
+              pending
+                .prompt()
+                .then(() => pending.userChoice)
+                .then(() => setInstallEvent(null))
+                .catch(() => {});
+            }}
+            className="mt-2 inline-flex h-10 items-center rounded-full border border-border bg-surface px-3 text-sm font-medium text-fg"
+          >
+            ホーム画面に追加
+          </button>
+        ) : iosHint ? (
+          <a
+            href="/?install=1&platform=ios"
+            className="mt-2 inline-flex h-10 items-center rounded-full border border-border bg-surface px-3 text-sm font-medium text-fg"
+          >
+            ホーム画面に追加
+          </a>
+        ) : androidHint ? (
+          <p className="mt-2 text-xs text-muted">Chromeのメニューから「ホーム画面に追加」すると、アプリのように開けます。</p>
+        ) : null}
+      </header>
+
+      <section className="mt-4" aria-label="キャラクター">
+        <div className="flex items-end justify-between gap-3">
+          <div>
+            <p className="text-xs text-muted">記録中</p>
+            <p className="font-display text-3xl font-bold leading-tight text-fg sm:text-4xl">{state.active}</p>
+          </div>
+          <p className="pb-1 text-sm tabular-nums text-muted">{levels.length}回</p>
+        </div>
+
+        <div className="mt-3 flex gap-2">
+          <button
+            type="button"
+            onClick={toggleMic}
+            aria-pressed={listening}
+            className={
+              "flex h-12 w-12 shrink-0 items-center justify-center rounded-full border " +
+              (listening ? "border-primary bg-primary text-primary-fg" : "border-border bg-surface text-fg")
+            }
+          >
+            <Mic className="size-5" aria-hidden="true" />
+            <span className="sr-only">{listening ? "音声入力を止める" : "名前をマイクで言う"}</span>
+          </button>
+          <label className="flex h-12 min-w-0 flex-1 items-center gap-2 rounded-full border border-border bg-surface px-3">
+            <Search className="size-4 shrink-0 text-muted" aria-hidden="true" />
+            <input
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setVoiceNote("");
+              }}
+              placeholder="名前で検索"
+              className="min-w-0 flex-1 bg-transparent text-base text-fg outline-none placeholder:text-muted"
+              aria-label="キャラクター名で検索"
+            />
+          </label>
+        </div>
+        <p className="mt-2 min-h-5 text-sm text-gold" aria-live="polite">
+          {voiceNote}
+        </p>
+        <div className="mt-1 flex gap-2 overflow-x-auto pb-1">
+          {shown.map((unit) => {
+            const on = unit.name === state.active;
+            return (
+              <button
+                key={unit.name}
+                type="button"
+                onClick={() => selectUnit(unit.name)}
+                className={"h-11 shrink-0 rounded-full px-3 text-sm font-medium " + (on ? "bg-primary text-primary-fg" : "bg-surface-2 text-fg")}
+                aria-pressed={on}
+              >
+                {unit.name}
+              </button>
+            );
+          })}
+          {shown.length === 0 && query.trim() ? (
+            <button
+              type="button"
+              onClick={addFromQuery}
+              className="h-11 shrink-0 rounded-full bg-gold px-3 text-sm font-medium text-gold-fg"
+            >
+              「{query.trim()}」を追加
+            </button>
+          ) : null}
+        </div>
+      </section>
+
+      <section className="mt-5 rounded-2xl border border-border bg-surface p-3" aria-label="レベルアップの記録">
+        <div className="mb-3 flex items-baseline justify-between gap-3">
+          <h2 className="font-display text-xl font-bold">
+            {editing === null ? `${nextIndex}回目` : `${editing + 1}回目を修正`}
+          </h2>
+          <p className="text-xs text-muted">{editing === null ? "押した能力だけ伸びた扱い" : "タップで即反映"}</p>
+        </div>
+        <div className="grid grid-cols-5 gap-2">
+          {STAT_LEAD.map((stat) => {
+            const on = activeRow[stat.id];
+            return (
+              <button
+                key={stat.id}
+                type="button"
+                aria-pressed={on}
+                onClick={() => toggleStat(stat.id)}
+                className={
+                  "flex min-h-16 flex-col items-center justify-center rounded-xl border px-1 text-sm font-medium " +
+                  (on ? "border-gold bg-gold text-gold-fg" : "border-border bg-surface-2 text-muted")
+                }
+              >
+                <span className="text-center text-sm font-bold leading-tight">{stat.label}</span>
+                <span className="text-xs">{on ? "伸びた" : "—"}</span>
+              </button>
+            );
+          })}
+        </div>
+        <div className="mt-2 grid grid-cols-4 gap-2 border-t border-border pt-2">
+          {STAT_REAR.map((stat) => {
+            const on = activeRow[stat.id];
+            return (
+              <button
+                key={stat.id}
+                type="button"
+                aria-pressed={on}
+                onClick={() => toggleStat(stat.id)}
+                className={
+                  "flex min-h-16 flex-col items-center justify-center rounded-xl border px-1 text-sm font-medium " +
+                  (on ? "border-gold bg-gold text-gold-fg" : "border-border bg-surface-2 text-muted")
+                }
+              >
+                <span className="text-center text-sm font-bold leading-tight">{stat.label}</span>
+                <span className="text-xs">{on ? "伸びた" : "—"}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+          {editing === null ? (
+            <button
+              type="button"
+              onClick={recordLevel}
+              className="h-14 rounded-xl bg-primary text-lg font-bold text-primary-fg sm:col-span-2"
+            >
+              記録する
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditing(null);
+                  setDraft(emptyGrowth());
+                }}
+                className="h-12 rounded-xl border border-border bg-surface-2 font-medium text-fg"
+              >
+                新しい記録へ
+              </button>
+              <button
+                type="button"
+                onClick={skipSelected}
+                className="h-12 rounded-xl border border-primary bg-primary font-bold text-primary-fg"
+              >
+                この回をスキップ
+              </button>
+            </>
+          )}
+        </div>
+        {editing !== null ? (
+          <p className="mt-2 text-xs text-muted">選んだ回を消し、それより後の記録を1つずつ前へ詰めます。</p>
+        ) : null}
+      </section>
+
+      {undo ? (
+        <div className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-border bg-surface-2 px-3 py-2">
+          <p className="text-sm text-fg">{undo.label}</p>
+          <button
+            type="button"
+            onClick={restoreUndo}
+            className="flex h-10 shrink-0 items-center gap-1 rounded-full px-3 text-sm font-medium text-gold"
+          >
+            <RotateCcw className="size-4" aria-hidden="true" />
+            戻す
+          </button>
+        </div>
+      ) : null}
+
+      <section className="mt-5" aria-label="成長率">
+        <h2 className="text-sm font-medium text-muted">成長率</h2>
+        <div className="mt-2 grid grid-cols-5 gap-2">
+          {STAT_LEAD.map((stat) => {
+            const { hits, total } = growthRate(levels, stat.id);
+            const pct = total === 0 ? null : Math.round((hits / total) * 100);
+            return (
+              <div key={stat.id} className="rounded-xl bg-surface px-1 py-2 text-center">
+                <p className="text-xs text-muted">{stat.short}</p>
+                <p className="font-display text-lg font-bold tabular-nums text-fg">{pct === null ? "–" : `${pct}%`}</p>
+                <p className="text-xs tabular-nums text-muted">
+                  {hits}/{total}
+                </p>
+              </div>
+            );
+          })}
+        </div>
+        <div className="mt-2 grid grid-cols-4 gap-2">
+          {STAT_REAR.map((stat) => {
+            const { hits, total } = growthRate(levels, stat.id);
+            const pct = total === 0 ? null : Math.round((hits / total) * 100);
+            return (
+              <div key={stat.id} className="rounded-xl bg-surface px-1 py-2 text-center">
+                <p className="text-xs text-muted">{stat.short}</p>
+                <p className="font-display text-lg font-bold tabular-nums text-fg">{pct === null ? "–" : `${pct}%`}</p>
+                <p className="text-xs tabular-nums text-muted">
+                  {hits}/{total}
+                </p>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      <section className="mt-5" aria-label="記録一覧">
+        <div className="mb-2 flex items-center justify-between gap-3">
+          <h2 className="text-sm font-medium text-muted">記録一覧</h2>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => saveTable("csv")}
+              className="h-10 rounded-full border border-border bg-surface px-3 text-sm font-medium text-fg"
+            >
+              CSV
+            </button>
+            <button
+              type="button"
+              onClick={() => saveTable("tsv")}
+              className="h-10 rounded-full border border-border bg-surface px-3 text-sm font-medium text-fg"
+            >
+              TSV
+            </button>
+          </div>
+        </div>
+        <p className="mb-2 text-xs text-muted">行を選ぶと修正・スキップ。書き出しは全キャラ、1が伸びた印です。</p>
+        {levels.length === 0 ? (
+          <p className="rounded-xl border border-dashed border-border px-3 py-6 text-center text-sm text-muted">
+            まだ記録がありません。
+          </p>
+        ) : (
+          <div>
+            <div className="grid grid-cols-11 px-1 pb-1 text-center text-xs text-muted">
+              <span>#</span>
+              {STAT_LEAD.map((stat) => (
+                <span key={stat.id}>{stat.short}</span>
+              ))}
+              <span aria-hidden="true" />
+              {STAT_REAR.map((stat) => (
+                <span key={stat.id}>{stat.short}</span>
+              ))}
+            </div>
+            <ol className="flex flex-col gap-1">
+              {levels.map((row, index) => {
+                const selected = editing === index;
+                return (
+                  <li key={`${state.active}-${index}`}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (selected) {
+                          setEditing(null);
+                          setDraft(emptyGrowth());
+                          return;
+                        }
+                        setEditing(index);
+                        setDraft({ ...row });
+                      }}
+                      aria-pressed={selected}
+                      aria-label={`${index + 1}回目 ${grewLabel(row)}`}
+                      className={
+                        "grid w-full min-h-11 grid-cols-11 items-center rounded-xl border px-1 py-2 " +
+                        (selected ? "border-gold bg-surface" : "border-transparent bg-surface")
+                      }
+                    >
+                      <span className="text-center text-xs tabular-nums text-muted">{index + 1}</span>
+                      {STAT_LEAD.map((stat) => (
+                        <span key={stat.id} className="flex justify-center" aria-hidden="true">
+                          <span
+                            className={
+                              "size-3 rounded-full " + (row[stat.id] ? "bg-gold" : "border border-muted bg-transparent")
+                            }
+                          />
+                        </span>
+                      ))}
+                      <span className="flex justify-center" aria-hidden="true">
+                        <span className="h-4 w-px bg-border" />
+                      </span>
+                      {STAT_REAR.map((stat) => (
+                        <span key={stat.id} className="flex justify-center" aria-hidden="true">
+                          <span
+                            className={
+                              "size-3 rounded-full " + (row[stat.id] ? "bg-gold" : "border border-muted bg-transparent")
+                            }
+                          />
+                        </span>
+                      ))}
+                    </button>
+                  </li>
+                );
+              })}
+            </ol>
+          </div>
+        )}
+        <p className="mt-3 text-xs text-muted">
+          記録はこの端末の中に保存されます。ホーム画面に追加すると、ブラウザを閉じても開けます。
+        </p>
+      </section>
+    </main>
+  );
+}
