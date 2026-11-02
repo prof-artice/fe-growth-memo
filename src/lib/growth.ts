@@ -13,6 +13,33 @@ export const STATS = [
 export const STAT_LEAD = STATS.slice(0, 5);
 export const STAT_REAR = STATS.slice(5);
 
+/** Input grid: HP alone, then 力/守備, 魔力/魔防, 速さ/幸運, 技/魅力. */
+export const STAT_INPUT_ROWS: StatId[][] = [
+  ["hp"],
+  ["str", "def"],
+  ["mag", "res"],
+  ["spd", "lck"],
+  ["skl", "cha"],
+];
+
+/** Level after the first recorded level-up. Displays as (n-1)→n. */
+export const DEFAULT_AFTER_LEVEL = 2;
+
+export function clampAfterLevel(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_AFTER_LEVEL;
+  return Math.min(99, Math.max(1, Math.round(value)));
+}
+
+export function levelEnds(afterLevel: number, index: number): { before: number; after: number } {
+  const after = afterLevel + index;
+  return { before: after - 1, after };
+}
+
+export function levelLabel(afterLevel: number, index: number): string {
+  const { before, after } = levelEnds(afterLevel, index);
+  return `${before}→${after}`;
+}
+
 export type StatId = (typeof STATS)[number]["id"];
 
 export type Growth = Record<StatId, boolean>;
@@ -65,6 +92,31 @@ export const KAI_ROSTER: Unit[] = [
   { name: "カターニャ", readings: ["かたーにゃ"] },
   { name: "ウーシュラ", readings: ["うーしゅら"] },
   { name: "イオ", readings: ["いお"] },
+  { name: "ゲイツ", readings: ["げいつ"] },
+  { name: "サラン", readings: ["さらん"] },
+  { name: "トビヤス", readings: ["とびやす"] },
+  { name: "バッカニア", readings: ["ばっかにあ"] },
+  { name: "ファビオ", readings: ["ふぁびお"] },
+  { name: "ボナパルテ", readings: ["ぼなぱるて"] },
+  { name: "ディートリヒ", readings: ["でぃーとりひ", "でぃとりひ"] },
+  { name: "セオドラ", readings: ["せおどら"] },
+  { name: "レダ", readings: ["れだ"] },
+  { name: "キリーク", readings: ["きりーく", "きりく"] },
+  { name: "ネイサン", readings: ["ねいさん"] },
+  { name: "ベルトラン", readings: ["べるとらん"] },
+  { name: "イシュマール", readings: ["いしゅまーる", "いしゅまる"] },
+  { name: "オルヘル", readings: ["おるへる"] },
+  { name: "トロイア", readings: ["とろいあ"] },
+  { name: "タリムーン", readings: ["たりむーん", "たりむん"] },
+  { name: "アナトリア", readings: ["あなとりあ"] },
+  { name: "コウカ", readings: ["こうか"] },
+  { name: "セントリオン", readings: ["せんとりおん"] },
+  { name: "アスワン", readings: ["あすわん"] },
+  { name: "タホウニア", readings: ["たほうにあ"] },
+  { name: "クラプカ", readings: ["くらぷか"] },
+  { name: "アウロラ", readings: ["あうろら"] },
+  { name: "スミルノス", readings: ["すみるのす"] },
+  { name: "ジュラ", readings: ["じゅら"] },
 ];
 
 const TRAIL =
@@ -170,14 +222,21 @@ export function growthTable(
   records: Record<string, Growth[]>,
   order: string[],
   separator: "," | "\t",
+  bases: Record<string, number> = {},
 ): string {
-  const header = ["キャラ", "回", ...STATS.map((stat) => stat.label)];
+  const header = ["キャラ", "回", "レベル", ...STATS.map((stat) => stat.label)];
   const lines = [header.map((cell) => tableCell(cell, separator)).join(separator)];
   const names = [...order, ...Object.keys(records).filter((name) => !order.includes(name))];
   for (const name of names) {
     const rows = records[name] ?? [];
+    const afterLevel = clampAfterLevel(bases[name] ?? DEFAULT_AFTER_LEVEL);
     rows.forEach((row, index) => {
-      const cells = [name, String(index + 1), ...STATS.map((stat) => (row[stat.id] ? "1" : "0"))];
+      const cells = [
+        name,
+        String(index + 1),
+        levelLabel(afterLevel, index),
+        ...STATS.map((stat) => (row[stat.id] ? "1" : "0")),
+      ];
       lines.push(cells.map((cell) => tableCell(cell, separator)).join(separator));
     });
   }

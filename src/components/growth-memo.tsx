@@ -1,13 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Mic, RotateCcw, Search } from "lucide-react";
 import {
+  DEFAULT_AFTER_LEVEL,
   KAI_ROSTER,
+  STAT_INPUT_ROWS,
   STAT_LEAD,
   STAT_REAR,
   STATS,
+  clampAfterLevel,
   emptyGrowth,
   growthRate,
   growthTable,
+  levelEnds,
+  levelLabel,
   matchesQuery,
   matchSpokenName,
   normalizeSpeech,
@@ -23,6 +28,7 @@ const STORAGE_KEY = "fe-kai-growth-v1";
 type SaveState = {
   active: string;
   records: Record<string, Growth[]>;
+  bases: Record<string, number>;
   extras: Unit[];
 };
 
@@ -41,6 +47,7 @@ type InstallPrompt = Event & {
 const INITIAL: SaveState = {
   active: KAI_ROSTER[0]?.name ?? "カイ",
   records: {},
+  bases: {},
   extras: [],
 };
 
@@ -56,6 +63,12 @@ function loadSave(): SaveState {
         records[name] = rows.map(sanitizeGrowth).filter((row): row is Growth => row !== null);
       }
     }
+    const bases: Record<string, number> = {};
+    if (parsed.bases && typeof parsed.bases === "object") {
+      for (const [name, value] of Object.entries(parsed.bases)) {
+        if (typeof value === "number") bases[name] = clampAfterLevel(value);
+      }
+    }
     const extras = Array.isArray(parsed.extras)
       ? parsed.extras.filter(
           (unit): unit is Unit =>
@@ -65,6 +78,7 @@ function loadSave(): SaveState {
     return {
       active: typeof parsed.active === "string" ? parsed.active : INITIAL.active,
       records,
+      bases,
       extras,
     };
   } catch {
@@ -97,6 +111,89 @@ function grewLabel(row: Growth): string {
   return names.length ? names.join("・") : "成長なし";
 }
 
+function GrowthDots({ row }: { row: Growth }) {
+  return (
+    <>
+      <span className="grid flex-1 grid-cols-5">
+        {STAT_LEAD.map((stat) => (
+          <span key={stat.id} className="flex justify-center" aria-hidden="true">
+            <span className={"size-3 rounded-full " + (row[stat.id] ? "bg-gold" : "border border-muted bg-transparent")} />
+          </span>
+        ))}
+      </span>
+      <span className="flex w-3 shrink-0 justify-center" aria-hidden="true">
+        <span className="h-4 w-px bg-border" />
+      </span>
+      <span className="grid flex-1 grid-cols-4">
+        {STAT_REAR.map((stat) => (
+          <span key={stat.id} className="flex justify-center" aria-hidden="true">
+            <span className={"size-3 rounded-full " + (row[stat.id] ? "bg-gold" : "border border-muted bg-transparent")} />
+          </span>
+        ))}
+      </span>
+    </>
+  );
+}
+
+function LevelAfterField({
+  before,
+  value,
+  onCommit,
+  large = false,
+}: {
+  before: number;
+  value: number;
+  onCommit: (next: number) => void;
+  large?: boolean;
+}) {
+  const [text, setText] = useState<string | null>(null);
+  const shown = text ?? String(value);
+  return (
+    <label
+      className={
+        large
+          ? "inline-flex items-center gap-1 font-display text-3xl font-bold tabular-nums text-fg"
+          : "flex w-24 shrink-0 items-center justify-center gap-1 whitespace-nowrap text-xs tabular-nums text-muted"
+      }
+    >
+      <span className="shrink-0">{before}</span>
+      <span className={"shrink-0 " + (large ? "text-muted" : "")} aria-hidden="true">
+        →
+      </span>
+      <input
+        type="text"
+        inputMode="numeric"
+        autoComplete="off"
+        aria-label="レベルアップ後"
+        value={shown}
+        onFocus={(event) => {
+          setText(String(value));
+          event.target.select();
+        }}
+        onChange={(event) => {
+          const next = event.target.value.replace(/\D/g, "").slice(0, 2);
+          setText(next);
+          const parsed = Number(next);
+          if (next !== "" && parsed >= 1) onCommit(clampAfterLevel(parsed));
+        }}
+        onBlur={() => setText(null)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") event.currentTarget.blur();
+        }}
+        className={
+          large
+            ? "h-12 w-16 rounded-xl border border-border bg-surface-2 text-center font-display text-3xl font-bold tabular-nums text-fg outline-none"
+            : "h-11 w-10 rounded-lg border border-border bg-surface-2 text-center text-sm font-bold tabular-nums text-fg outline-none"
+        }
+      />
+    </label>
+  );
+}
+
+function afterOf(save: SaveState, name = save.active): number {
+  return clampAfterLevel(save.bases[name] ?? DEFAULT_AFTER_LEVEL);
+}
+
 function isIosBrowser() {
   const ua = navigator.userAgent;
   const touchMac = navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
@@ -123,7 +220,6 @@ export function GrowthMemo() {
   const [listening, setListening] = useState(false);
   const [voiceNote, setVoiceNote] = useState("");
   const [undo, setUndo] = useState<UndoSnap | null>(null);
-  const [offline, setOffline] = useState(false);
   const [iosHint, setIosHint] = useState(false);
   const [androidHint, setAndroidHint] = useState(false);
   const [installEvent, setInstallEvent] = useState<InstallPrompt | null>(null);
@@ -151,24 +247,17 @@ export function GrowthMemo() {
 
   useEffect(() => {
     const standalone = isStandalone();
-    setOffline(!navigator.onLine);
     setIosHint(isIosBrowser() && !standalone);
     setAndroidHint(isAndroidBrowser() && !standalone);
-    const onOffline = () => setOffline(true);
-    const onOnline = () => setOffline(false);
     const onPrompt = (event: Event) => {
       event.preventDefault();
       setInstallEvent(event as InstallPrompt);
     };
-    window.addEventListener("offline", onOffline);
-    window.addEventListener("online", onOnline);
     window.addEventListener("beforeinstallprompt", onPrompt);
     if (import.meta.env.PROD && "serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
     return () => {
-      window.removeEventListener("offline", onOffline);
-      window.removeEventListener("online", onOnline);
       window.removeEventListener("beforeinstallprompt", onPrompt);
     };
   }, []);
@@ -210,10 +299,19 @@ export function GrowthMemo() {
     });
   }
 
+  function setAfterLevel(value: number) {
+    const next = clampAfterLevel(value);
+    setState((current) => ({
+      ...current,
+      bases: { ...current.bases, [current.active]: next },
+    }));
+  }
+
   function recordLevel() {
     const nextRows = [...levels, { ...draft }];
+    const marked = levelLabel(afterOf(state), nextRows.length - 1);
     remember(
-      `${nextRows.length}回目を記録しました`,
+      `${marked}を記録しました`,
       { ...state, records: { ...state.records, [state.active]: nextRows } },
       null,
       emptyGrowth(),
@@ -340,6 +438,7 @@ export function GrowthMemo() {
       state.records,
       units.map((unit) => unit.name),
       separator,
+      state.bases,
     );
     const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -352,18 +451,36 @@ export function GrowthMemo() {
 
   const activeRow = editing === null ? draft : (levels[editing] ?? draft);
   const nextIndex = levels.length + 1;
+  const afterLevel = afterOf(state);
+  const focusIndex = editing === null ? levels.length : editing;
+  const focusLevel = levelEnds(afterLevel, focusIndex);
+  const draftingFirst = levels.length === 0;
+
+  function statButton(id: StatId) {
+    const stat = STATS.find((item) => item.id === id);
+    if (!stat) return null;
+    const on = activeRow[stat.id];
+    return (
+      <button
+        key={id}
+        type="button"
+        aria-pressed={on}
+        onClick={() => toggleStat(stat.id)}
+        className={
+          "flex min-h-16 flex-col items-center justify-center rounded-xl border px-1 text-sm font-medium " +
+          (on ? "border-gold bg-gold text-gold-fg" : "border-border bg-surface-2 text-muted")
+        }
+      >
+        <span className="text-center text-sm font-bold leading-tight">{stat.label}</span>
+        <span className="text-xs">{on ? "伸びた" : "—"}</span>
+      </button>
+    );
+  }
 
   return (
     <main className="mx-auto min-h-dvh w-full max-w-3xl px-4 pb-16 pt-4">
       <header className="border-b border-border pb-4">
-        <p className="text-xs font-medium tracking-widest text-muted">FEメモ · カイ編</p>
-        <h1 className="font-display text-3xl font-bold text-fg">成長記録</h1>
-        <p className="mt-1 text-sm text-muted">伸びた能力だけ押して、記録。名簿はカイ編のA列です。</p>
-        <p className="mt-2 text-xs text-muted">
-          {offline
-            ? "オフラインです。記録はこの端末に残っているので、このまま続けられます。"
-            : "一度開いておけば、電波がなくても記録できます。"}
-        </p>
+        <h1 className="font-display text-3xl font-bold text-fg">FE万紫千紅 成長メモ</h1>
         {installEvent ? (
           <button
             type="button"
@@ -458,51 +575,39 @@ export function GrowthMemo() {
       </section>
 
       <section className="mt-5 rounded-2xl border border-border bg-surface p-3" aria-label="レベルアップの記録">
-        <div className="mb-3 flex items-baseline justify-between gap-3">
-          <h2 className="font-display text-xl font-bold">
+        <div className="mb-3">
+          <p className="text-xs text-muted">
             {editing === null ? `${nextIndex}回目` : `${editing + 1}回目を修正`}
-          </h2>
-          <p className="text-xs text-muted">{editing === null ? "押した能力だけ伸びた扱い" : "タップで即反映"}</p>
+          </p>
+          {draftingFirst ? (
+            <LevelAfterField
+              key={state.active}
+              before={focusLevel.before}
+              value={focusLevel.after}
+              onCommit={setAfterLevel}
+              large
+            />
+          ) : (
+            <p className="font-display text-3xl font-bold tabular-nums leading-tight text-fg">
+              {focusLevel.before}
+              <span className="px-1 text-muted">→</span>
+              {focusLevel.after}
+            </p>
+          )}
+          <p className="mt-1 text-xs text-muted">
+            {draftingFirst
+              ? "最初に上がったあとのレベルです。次からは自動で続きます。"
+              : editing === null
+                ? "押した能力だけ伸びた扱いです。"
+                : "タップで即反映します。"}
+          </p>
         </div>
-        <div className="grid grid-cols-5 gap-2">
-          {STAT_LEAD.map((stat) => {
-            const on = activeRow[stat.id];
-            return (
-              <button
-                key={stat.id}
-                type="button"
-                aria-pressed={on}
-                onClick={() => toggleStat(stat.id)}
-                className={
-                  "flex min-h-16 flex-col items-center justify-center rounded-xl border px-1 text-sm font-medium " +
-                  (on ? "border-gold bg-gold text-gold-fg" : "border-border bg-surface-2 text-muted")
-                }
-              >
-                <span className="text-center text-sm font-bold leading-tight">{stat.label}</span>
-                <span className="text-xs">{on ? "伸びた" : "—"}</span>
-              </button>
-            );
-          })}
-        </div>
-        <div className="mt-2 grid grid-cols-4 gap-2 border-t border-border pt-2">
-          {STAT_REAR.map((stat) => {
-            const on = activeRow[stat.id];
-            return (
-              <button
-                key={stat.id}
-                type="button"
-                aria-pressed={on}
-                onClick={() => toggleStat(stat.id)}
-                className={
-                  "flex min-h-16 flex-col items-center justify-center rounded-xl border px-1 text-sm font-medium " +
-                  (on ? "border-gold bg-gold text-gold-fg" : "border-border bg-surface-2 text-muted")
-                }
-              >
-                <span className="text-center text-sm font-bold leading-tight">{stat.label}</span>
-                <span className="text-xs">{on ? "伸びた" : "—"}</span>
-              </button>
-            );
-          })}
+        <div className="grid grid-cols-2 gap-2">
+          {STAT_INPUT_ROWS.flatMap((row) =>
+            row.length === 1
+              ? [statButton(row[0] ?? "hp"), <span key="hp-pad" aria-hidden="true" />]
+              : row.map((id) => statButton(id)),
+          )}
         </div>
 
         <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -609,68 +714,80 @@ export function GrowthMemo() {
             </button>
           </div>
         </div>
-        <p className="mb-2 text-xs text-muted">行を選ぶと修正・スキップ。書き出しは全キャラ、1が伸びた印です。</p>
+        <p className="mb-2 text-xs text-muted">
+          行を選ぶと修正・スキップ。先頭の→の右だけ変えられ、あとは自動で続きます。
+        </p>
         {levels.length === 0 ? (
           <p className="rounded-xl border border-dashed border-border px-3 py-6 text-center text-sm text-muted">
             まだ記録がありません。
           </p>
         ) : (
           <div>
-            <div className="grid grid-cols-11 px-1 pb-1 text-center text-xs text-muted">
-              <span>#</span>
-              {STAT_LEAD.map((stat) => (
-                <span key={stat.id}>{stat.short}</span>
-              ))}
-              <span aria-hidden="true" />
-              {STAT_REAR.map((stat) => (
-                <span key={stat.id}>{stat.short}</span>
-              ))}
+            <div className="flex items-center px-1 pb-1 text-center text-xs text-muted">
+              <span className="w-24 shrink-0">Lv</span>
+              <span className="grid flex-1 grid-cols-5">
+                {STAT_LEAD.map((stat) => (
+                  <span key={stat.id}>{stat.short}</span>
+                ))}
+              </span>
+              <span className="w-3 shrink-0" aria-hidden="true" />
+              <span className="grid flex-1 grid-cols-4">
+                {STAT_REAR.map((stat) => (
+                  <span key={stat.id}>{stat.short}</span>
+                ))}
+              </span>
             </div>
             <ol className="flex flex-col gap-1">
               {levels.map((row, index) => {
                 const selected = editing === index;
+                const marked = levelLabel(afterLevel, index);
+                const rowClass =
+                  "flex min-h-11 w-full items-center rounded-xl border px-1 py-1 " +
+                  (selected ? "border-gold bg-surface" : "border-transparent bg-surface");
+                const choose = () => {
+                  if (selected) {
+                    setEditing(null);
+                    setDraft(emptyGrowth());
+                    return;
+                  }
+                  setEditing(index);
+                  setDraft({ ...row });
+                };
+                if (index === 0) {
+                  const ends = levelEnds(afterLevel, 0);
+                  return (
+                    <li key={`${state.active}-0`}>
+                      <div className={rowClass}>
+                        <LevelAfterField
+                          key={state.active}
+                          before={ends.before}
+                          value={ends.after}
+                          onCommit={setAfterLevel}
+                        />
+                        <button
+                          type="button"
+                          onClick={choose}
+                          aria-pressed={selected}
+                          aria-label={`${marked} ${grewLabel(row)}`}
+                          className="flex min-h-11 flex-1 items-center"
+                        >
+                          <GrowthDots row={row} />
+                        </button>
+                      </div>
+                    </li>
+                  );
+                }
                 return (
                   <li key={`${state.active}-${index}`}>
                     <button
                       type="button"
-                      onClick={() => {
-                        if (selected) {
-                          setEditing(null);
-                          setDraft(emptyGrowth());
-                          return;
-                        }
-                        setEditing(index);
-                        setDraft({ ...row });
-                      }}
+                      onClick={choose}
                       aria-pressed={selected}
-                      aria-label={`${index + 1}回目 ${grewLabel(row)}`}
-                      className={
-                        "grid w-full min-h-11 grid-cols-11 items-center rounded-xl border px-1 py-2 " +
-                        (selected ? "border-gold bg-surface" : "border-transparent bg-surface")
-                      }
+                      aria-label={`${marked} ${grewLabel(row)}`}
+                      className={rowClass}
                     >
-                      <span className="text-center text-xs tabular-nums text-muted">{index + 1}</span>
-                      {STAT_LEAD.map((stat) => (
-                        <span key={stat.id} className="flex justify-center" aria-hidden="true">
-                          <span
-                            className={
-                              "size-3 rounded-full " + (row[stat.id] ? "bg-gold" : "border border-muted bg-transparent")
-                            }
-                          />
-                        </span>
-                      ))}
-                      <span className="flex justify-center" aria-hidden="true">
-                        <span className="h-4 w-px bg-border" />
-                      </span>
-                      {STAT_REAR.map((stat) => (
-                        <span key={stat.id} className="flex justify-center" aria-hidden="true">
-                          <span
-                            className={
-                              "size-3 rounded-full " + (row[stat.id] ? "bg-gold" : "border border-muted bg-transparent")
-                            }
-                          />
-                        </span>
-                      ))}
+                      <span className="w-24 shrink-0 text-center text-xs tabular-nums text-muted">{marked}</span>
+                      <GrowthDots row={row} />
                     </button>
                   </li>
                 );
