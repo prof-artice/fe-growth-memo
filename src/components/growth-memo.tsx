@@ -9,6 +9,7 @@ import {
   STATS,
   clampAfterLevel,
   emptyGrowth,
+  grownCount,
   growthRate,
   growthTable,
   levelEnds,
@@ -18,6 +19,9 @@ import {
   normalizeSpeech,
   sanitizeGrowth,
   skipLevel,
+  applyConfirmed,
+  unitsWithOpenSparseGrowth,
+  unitsMissingStat,
   type Growth,
   type StatId,
   type Unit,
@@ -211,6 +215,46 @@ function isStandalone() {
   );
 }
 
+function ExtractedNames({
+  names,
+  active,
+  label,
+  onPick,
+}: {
+  names: string[] | null;
+  active: string;
+  label: (name: string) => string;
+  onPick: (name: string) => void;
+}) {
+  if (names === null) return null;
+  if (names.length === 0) {
+    return (
+      <p className="mt-3 rounded-xl border border-dashed border-border px-3 py-6 text-center text-sm text-muted">
+        該当するキャラクターはいません。
+      </p>
+    );
+  }
+  return (
+    <div className="mt-3 flex flex-wrap gap-2">
+      {names.map((name) => {
+        const on = name === active;
+        return (
+          <button
+            key={name}
+            type="button"
+            onClick={() => onPick(name)}
+            aria-pressed={on}
+            className={"h-11 rounded-full px-3 text-sm font-medium " + (on ? "bg-primary text-primary-fg" : "bg-surface-2 text-fg")}
+          >
+            {name}
+            <span className={"ml-1 tabular-nums " + (on ? "text-primary-fg" : "text-muted")}>{label(name)}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function GrowthMemo() {
   const [ready, setReady] = useState(false);
   const [state, setState] = useState<SaveState>(INITIAL);
@@ -223,7 +267,13 @@ export function GrowthMemo() {
   const [iosHint, setIosHint] = useState(false);
   const [androidHint, setAndroidHint] = useState(false);
   const [installEvent, setInstallEvent] = useState<InstallPrompt | null>(null);
+  const [growthCap, setGrowthCap] = useState(2);
+  const [capDraft, setCapDraft] = useState<string | null>(null);
+  const [lowNames, setLowNames] = useState<string[] | null>(null);
+  const [missStat, setMissStat] = useState<StatId>("hp");
+  const [statNames, setStatNames] = useState<string[] | null>(null);
   const recRef = useRef<SpeechRecLike | null>(null);
+  const recordsRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     setState(loadSave());
@@ -319,7 +369,7 @@ export function GrowthMemo() {
   }
 
   function skipSelected() {
-    if (editing === null) return;
+    if (editing === null || levels[editing]?.confirmed) return;
     const removed = editing + 1;
     const nextRows = skipLevel(levels, editing);
     remember(
@@ -432,6 +482,63 @@ export function GrowthMemo() {
     }
   }
 
+  function toggleConfirmed() {
+    const on = !activeRow.confirmed;
+    if (editing === null) {
+      const nextDraft = { ...draft, confirmed: on };
+      if (!on || levels.every((row) => row.confirmed)) {
+        setDraft(nextDraft);
+        return;
+      }
+      remember(
+        "ここまでを確定しました",
+        {
+          ...state,
+          records: { ...state.records, [state.active]: applyConfirmed(levels, levels.length, true) },
+        },
+        null,
+        nextDraft,
+      );
+      return;
+    }
+    remember(
+      on ? `${editing + 1}回目まで確定しました` : `${editing + 1}回目以降の確定を外しました`,
+      { ...state, records: { ...state.records, [state.active]: applyConfirmed(levels, editing, on) } },
+      editing,
+      draft,
+    );
+  }
+
+  function extractLowGrowth() {
+    const raw = capDraft ?? String(growthCap);
+    const parsed = Number(raw.replace(/\D/g, ""));
+    const cap = raw !== "" && Number.isFinite(parsed) ? Math.min(9, Math.max(0, Math.round(parsed))) : growthCap;
+    setGrowthCap(cap);
+    setCapDraft(null);
+    setLowNames(unitsWithOpenSparseGrowth(units.map((unit) => unit.name), state.records, cap));
+  }
+
+  function openExtracted(name: string) {
+    const rows = state.records[name] ?? [];
+    const index = rows.findIndex((row) => !row.confirmed);
+    const row = index >= 0 ? rows[index] : null;
+    setState((current) => ({ ...current, active: name }));
+    setQuery("");
+    setVoiceNote("");
+    setEditing(row ? index : null);
+    setDraft(row ? { ...row } : emptyGrowth());
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        const picked = recordsRef.current?.querySelector('[data-selected="true"]');
+        (picked ?? recordsRef.current)?.scrollIntoView({ behavior: "smooth", block: "center" });
+      });
+    });
+  }
+
+  function extractMissingStat() {
+    setStatNames(unitsMissingStat(units.map((unit) => unit.name), state.records, missStat));
+  }
+
   function saveTable(kind: "csv" | "tsv") {
     const separator = kind === "csv" ? "," : "\t";
     const text = growthTable(
@@ -473,6 +580,26 @@ export function GrowthMemo() {
       >
         <span className="text-center text-sm font-bold leading-tight">{stat.label}</span>
         <span className="text-xs">{on ? "伸びた" : "—"}</span>
+      </button>
+    );
+  }
+
+  function confirmedButton() {
+    const on = activeRow.confirmed;
+    return (
+      <button
+        key="confirmed"
+        type="button"
+        aria-pressed={on}
+        aria-label="確定済み"
+        onClick={toggleConfirmed}
+        className={
+          "flex min-h-16 flex-col items-center justify-center rounded-xl border px-1 text-sm font-medium " +
+          (on ? "border-confirm bg-confirm text-confirm-fg" : "border-border bg-surface-2 text-muted")
+        }
+      >
+        <span className="text-center text-sm font-bold leading-tight">確定</span>
+        <span className={"text-lg leading-none " + (on ? "text-confirm-fg" : "text-muted")}>{on ? "✓" : "—"}</span>
       </button>
     );
   }
@@ -605,7 +732,7 @@ export function GrowthMemo() {
         <div className="grid grid-cols-2 gap-2">
           {STAT_INPUT_ROWS.flatMap((row) =>
             row.length === 1
-              ? [statButton(row[0] ?? "hp"), <span key="hp-pad" aria-hidden="true" />]
+              ? [statButton(row[0] ?? "hp"), confirmedButton()]
               : row.map((id) => statButton(id)),
           )}
         </div>
@@ -634,7 +761,8 @@ export function GrowthMemo() {
               <button
                 type="button"
                 onClick={skipSelected}
-                className="h-12 rounded-xl border border-primary bg-primary font-bold text-primary-fg"
+                disabled={levels[editing]?.confirmed === true}
+                className="h-12 rounded-xl border border-primary bg-primary font-bold text-primary-fg disabled:cursor-not-allowed disabled:border-border disabled:bg-surface-2 disabled:text-muted"
               >
                 この回をスキップ
               </button>
@@ -642,7 +770,11 @@ export function GrowthMemo() {
           )}
         </div>
         {editing !== null ? (
-          <p className="mt-2 text-xs text-muted">選んだ回を消し、それより後の記録を1つずつ前へ詰めます。</p>
+          <p className="mt-2 text-xs text-muted">
+            {levels[editing]?.confirmed
+              ? "確定済みの回はスキップできません。確定を外すと、その回以降も外れます。"
+              : "選んだ回を消し、それより後の記録を1つずつ前へ詰めます。"}
+          </p>
         ) : null}
       </section>
 
@@ -694,7 +826,7 @@ export function GrowthMemo() {
         </div>
       </section>
 
-      <section className="mt-5" aria-label="記録一覧">
+      <section className="mt-5" aria-label="記録一覧" ref={recordsRef}>
         <div className="mb-2 flex items-center justify-between gap-3">
           <h2 className="text-sm font-medium text-muted">記録一覧</h2>
           <div className="flex gap-2">
@@ -757,18 +889,23 @@ export function GrowthMemo() {
                   const ends = levelEnds(afterLevel, 0);
                   return (
                     <li key={`${state.active}-0`}>
-                      <div className={rowClass}>
+                      <div className={rowClass} data-selected={selected ? "true" : undefined}>
                         <LevelAfterField
                           key={state.active}
                           before={ends.before}
                           value={ends.after}
                           onCommit={setAfterLevel}
                         />
+                        {row.confirmed ? (
+                          <span className="w-4 shrink-0 text-center font-bold text-confirm" aria-hidden="true">
+                            ✓
+                          </span>
+                        ) : null}
                         <button
                           type="button"
                           onClick={choose}
                           aria-pressed={selected}
-                          aria-label={`${marked} ${grewLabel(row)}`}
+                          aria-label={`${marked} ${row.confirmed ? "確定済み" : "未確定"} ${grewLabel(row)}`}
                           className="flex min-h-11 flex-1 items-center"
                         >
                           <GrowthDots row={row} />
@@ -783,10 +920,18 @@ export function GrowthMemo() {
                       type="button"
                       onClick={choose}
                       aria-pressed={selected}
-                      aria-label={`${marked} ${grewLabel(row)}`}
+                      data-selected={selected ? "true" : undefined}
+                      aria-label={`${marked} ${row.confirmed ? "確定済み" : "未確定"} ${grewLabel(row)}`}
                       className={rowClass}
                     >
-                      <span className="w-24 shrink-0 text-center text-xs tabular-nums text-muted">{marked}</span>
+                      <span className="flex w-24 shrink-0 items-center justify-center gap-1 text-xs tabular-nums text-muted">
+                        {row.confirmed ? (
+                          <span className="font-bold text-confirm" aria-hidden="true">
+                            ✓
+                          </span>
+                        ) : null}
+                        {marked}
+                      </span>
                       <GrowthDots row={row} />
                     </button>
                   </li>
@@ -798,6 +943,85 @@ export function GrowthMemo() {
         <p className="mt-3 text-xs text-muted">
           記録はこの端末の中に保存されます。ホーム画面に追加すると、ブラウザを閉じても開けます。
         </p>
+      </section>
+
+      <section className="mt-5" aria-label="抽出">
+        <h2 className="text-sm font-medium text-muted">抽出</h2>
+
+        <h3 className="mt-3 text-sm font-medium text-fg">合計能力値</h3>
+        <p className="mt-1 text-xs text-muted">未確定で、伸びた能力がこの個数以下の記録があるキャラ。</p>
+        <div className="mt-2 flex items-center gap-2">
+          <label className="flex h-12 min-w-0 flex-1 items-center gap-2 rounded-full border border-border bg-surface px-3 text-sm text-fg">
+            <span className="shrink-0">伸びが</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              autoComplete="off"
+              aria-label="伸びた能力の上限"
+              value={capDraft ?? String(growthCap)}
+              onFocus={() => setCapDraft(String(growthCap))}
+              onChange={(event) => setCapDraft(event.target.value.replace(/\D/g, "").slice(0, 2))}
+              onBlur={() => {
+                const raw = capDraft ?? "";
+                const parsed = Number(raw);
+                if (raw !== "" && Number.isFinite(parsed)) setGrowthCap(Math.min(9, Math.max(0, Math.round(parsed))));
+                setCapDraft(null);
+              }}
+              className="h-11 w-12 rounded-lg border border-border bg-surface-2 text-center text-base font-bold tabular-nums text-fg outline-none"
+            />
+            <span className="shrink-0">個以下</span>
+          </label>
+          <button
+            type="button"
+            onClick={extractLowGrowth}
+            className="h-12 shrink-0 rounded-full bg-primary px-4 text-sm font-bold text-primary-fg"
+          >
+            抽出
+          </button>
+        </div>
+        <ExtractedNames
+          names={lowNames}
+          active={state.active}
+          label={(name) =>
+            `${(state.records[name] ?? []).filter((row) => !row.confirmed && grownCount(row) <= growthCap).length}件`
+          }
+          onPick={openExtracted}
+        />
+
+        <h3 className="mt-5 text-sm font-medium text-fg">指定能力値</h3>
+        <p className="mt-1 text-xs text-muted">未確定で、選んだ能力が伸びていない記録があるキャラ。</p>
+        <div className="mt-2 flex items-center gap-2">
+          <label className="flex h-12 min-w-0 flex-1 items-center gap-2 rounded-full border border-border bg-surface px-3 text-sm text-fg">
+            <span className="shrink-0">伸びなし</span>
+            <select
+              aria-label="指定する能力"
+              value={missStat}
+              onChange={(event) => setMissStat(event.target.value as StatId)}
+              className="h-11 min-w-0 flex-1 rounded-lg border border-border bg-surface-2 px-2 text-base text-fg"
+            >
+              {STATS.map((stat) => (
+                <option key={stat.id} value={stat.id}>
+                  {stat.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="button"
+            onClick={extractMissingStat}
+            className="h-12 shrink-0 rounded-full bg-primary px-4 text-sm font-bold text-primary-fg"
+          >
+            抽出
+          </button>
+        </div>
+        <ExtractedNames
+          names={statNames}
+          active={state.active}
+          label={(name) =>
+            `${(state.records[name] ?? []).filter((row) => !row.confirmed && !row[missStat]).length}件`
+          }
+          onPick={openExtracted}
+        />
       </section>
     </main>
   );

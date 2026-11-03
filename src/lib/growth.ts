@@ -40,9 +40,44 @@ export function levelLabel(afterLevel: number, index: number): string {
   return `${before}→${after}`;
 }
 
+/** Characters with a saved row that is not confirmed and grew at most `maxGrown` stats. */
+export function unitsWithOpenSparseGrowth(
+  names: string[],
+  records: Record<string, Growth[]>,
+  maxGrown: number,
+): string[] {
+  if (!Number.isFinite(maxGrown)) return [];
+  return names.filter((name) => {
+    const rows = records[name];
+    if (!rows?.length) return false;
+    return rows.some((row) => !row.confirmed && grownCount(row) <= maxGrown);
+  });
+}
+
+export function grownCount(row: Growth): number {
+  return STATS.reduce((count, stat) => count + (row[stat.id] ? 1 : 0), 0);
+}
+
+/** Characters with an unconfirmed row where `stat` did not grow. */
+export function unitsMissingStat(names: string[], records: Record<string, Growth[]>, stat: StatId): string[] {
+  return names.filter((name) => {
+    const rows = records[name];
+    if (!rows?.length) return false;
+    return rows.some((row) => !row.confirmed && !row[stat]);
+  });
+}
+
+/** ON confirms this row and every earlier row. OFF clears this row and every later row. */
+export function applyConfirmed(levels: Growth[], index: number, on: boolean): Growth[] {
+  return levels.map((row, i) => {
+    if (on ? i <= index : i >= index) return { ...row, confirmed: on };
+    return row;
+  });
+}
+
 export type StatId = (typeof STATS)[number]["id"];
 
-export type Growth = Record<StatId, boolean>;
+export type Growth = Record<StatId, boolean> & { confirmed: boolean };
 
 export type Unit = {
   name: string;
@@ -138,6 +173,7 @@ export function sanitizeGrowth(value: unknown): Growth | null {
     if (flag === null) return null;
     growth[stat.id] = flag;
   }
+  growth.confirmed = row.confirmed === true;
   return growth;
 }
 
@@ -152,6 +188,7 @@ export function emptyGrowth(): Growth {
     res: false,
     lck: false,
     cha: false,
+    confirmed: false,
   };
 }
 
@@ -224,7 +261,7 @@ export function growthTable(
   separator: "," | "\t",
   bases: Record<string, number> = {},
 ): string {
-  const header = ["キャラ", "回", "レベル", ...STATS.map((stat) => stat.label)];
+  const header = ["キャラ", "回", "レベル", "確定", ...STATS.map((stat) => stat.label)];
   const lines = [header.map((cell) => tableCell(cell, separator)).join(separator)];
   const names = [...order, ...Object.keys(records).filter((name) => !order.includes(name))];
   for (const name of names) {
@@ -235,6 +272,7 @@ export function growthTable(
         name,
         String(index + 1),
         levelLabel(afterLevel, index),
+        row.confirmed ? "1" : "0",
         ...STATS.map((stat) => (row[stat.id] ? "1" : "0")),
       ];
       lines.push(cells.map((cell) => tableCell(cell, separator)).join(separator));
