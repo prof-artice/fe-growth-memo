@@ -40,7 +40,30 @@ export function levelLabel(afterLevel: number, index: number): string {
   return `${before}→${after}`;
 }
 
-/** Characters with a saved row that is not confirmed and grew at most `maxGrown` stats. */
+export type RecordFocus = "open" | "latest";
+
+/** Index opened when a character is selected. `open` is the lowest unconfirmed row. */
+export function defaultRecordIndex(rows: Growth[], focus: RecordFocus): number | null {
+  if (!rows.length) return null;
+  if (focus === "latest") return rows.length - 1;
+  const index = rows.findIndex((row) => !row.confirmed);
+  return index >= 0 ? index : null;
+}
+
+/** While folded, keep unconfirmed rows only. */
+export function visibleRecordIndexes(rows: Growth[], folded: boolean): number[] {
+  if (!folded) return rows.map((_, index) => index);
+  return rows.map((_, index) => index).filter((index) => {
+    const row = rows[index];
+    return !!row && !row.confirmed;
+  });
+}
+export function firstOpenRow(rows: Growth[] | undefined): Growth | null {
+  if (!rows?.length) return null;
+  return rows.find((row) => !row.confirmed) ?? null;
+}
+
+/** Characters whose first unconfirmed row grew at most `maxGrown` stats. */
 export function unitsWithOpenSparseGrowth(
   names: string[],
   records: Record<string, Growth[]>,
@@ -48,9 +71,8 @@ export function unitsWithOpenSparseGrowth(
 ): string[] {
   if (!Number.isFinite(maxGrown)) return [];
   return names.filter((name) => {
-    const rows = records[name];
-    if (!rows?.length) return false;
-    return rows.some((row) => !row.confirmed && grownCount(row) <= maxGrown);
+    const row = firstOpenRow(records[name]);
+    return row !== null && grownCount(row) <= maxGrown;
   });
 }
 

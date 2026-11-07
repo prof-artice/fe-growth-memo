@@ -8,7 +8,9 @@ import {
   STAT_REAR,
   STATS,
   clampAfterLevel,
+  defaultRecordIndex,
   emptyGrowth,
+  firstOpenRow,
   grownCount,
   growthRate,
   growthTable,
@@ -22,12 +24,15 @@ import {
   applyConfirmed,
   unitsWithOpenSparseGrowth,
   unitsMissingStat,
+  visibleRecordIndexes,
   type Growth,
+  type RecordFocus,
   type StatId,
   type Unit,
 } from "@/lib/growth";
 
 const STORAGE_KEY = "fe-kai-growth-v1";
+const FOCUS_KEY = "fe-kai-growth-focus";
 
 type SaveState = {
   active: string;
@@ -272,11 +277,14 @@ export function GrowthMemo() {
   const [lowNames, setLowNames] = useState<string[] | null>(null);
   const [missStat, setMissStat] = useState<StatId>("hp");
   const [statNames, setStatNames] = useState<string[] | null>(null);
+  const [focusMode, setFocusMode] = useState<RecordFocus>("open");
+  const [foldConfirmed, setFoldConfirmed] = useState(true);
   const recRef = useRef<SpeechRecLike | null>(null);
   const recordsRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     setState(loadSave());
+    setFocusMode(localStorage.getItem(FOCUS_KEY) === "latest" ? "latest" : "open");
     setReady(true);
   }, []);
 
@@ -327,12 +335,35 @@ export function GrowthMemo() {
     setDraft(nextDraft);
   }
 
-  function selectUnit(name: string) {
+  function focusRecord(name: string, mode: RecordFocus, scroll: boolean) {
+    const rows = state.records[name] ?? [];
+    const index = defaultRecordIndex(rows, mode);
+    const row = index === null ? null : rows[index];
+    if (index !== null && !visibleRecordIndexes(rows, foldConfirmed).includes(index)) {
+      setFoldConfirmed(false);
+    }
     setState((current) => ({ ...current, active: name }));
-    setEditing(null);
-    setDraft(emptyGrowth());
+    setEditing(index);
+    setDraft(row ? { ...row } : emptyGrowth());
+    if (!scroll || index === null) return;
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        const picked = recordsRef.current?.querySelector('[data-selected="true"]');
+        (picked ?? recordsRef.current)?.scrollIntoView({ behavior: "smooth", block: "center" });
+      });
+    });
+  }
+
+  function selectUnit(name: string) {
+    focusRecord(name, focusMode, false);
     setQuery("");
     setVoiceNote("");
+  }
+
+  function chooseFocus(mode: RecordFocus) {
+    setFocusMode(mode);
+    localStorage.setItem(FOCUS_KEY, mode);
+    focusRecord(state.active, mode, true);
   }
 
   function toggleStat(id: StatId) {
@@ -519,20 +550,9 @@ export function GrowthMemo() {
   }
 
   function openExtracted(name: string) {
-    const rows = state.records[name] ?? [];
-    const index = rows.findIndex((row) => !row.confirmed);
-    const row = index >= 0 ? rows[index] : null;
-    setState((current) => ({ ...current, active: name }));
     setQuery("");
     setVoiceNote("");
-    setEditing(row ? index : null);
-    setDraft(row ? { ...row } : emptyGrowth());
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        const picked = recordsRef.current?.querySelector('[data-selected="true"]');
-        (picked ?? recordsRef.current)?.scrollIntoView({ behavior: "smooth", block: "center" });
-      });
-    });
+    focusRecord(name, focusMode, true);
   }
 
   function extractMissingStat() {
@@ -636,12 +656,34 @@ export function GrowthMemo() {
       </header>
 
       <section className="mt-4" aria-label="キャラクター">
-        <div className="flex items-end justify-between gap-3">
-          <div>
+        <div className="flex items-end justify-between gap-2">
+          <div className="min-w-0 flex-1">
             <p className="text-xs text-muted">記録中</p>
-            <p className="font-display text-3xl font-bold leading-tight text-fg sm:text-4xl">{state.active}</p>
+            <div className="flex items-end gap-2">
+              <p
+                className={
+                  "font-display font-bold leading-tight text-fg " +
+                  (state.active.length >= 8 ? "shrink-0 text-2xl sm:text-3xl" : "shrink-0 text-3xl sm:text-4xl")
+                }
+                title={state.active.length >= 8 ? state.active : undefined}
+              >
+                {state.active.length >= 8 ? `${state.active.slice(0, 7)}…` : state.active}
+              </p>
+              <button
+                type="button"
+                onClick={() => chooseFocus(focusMode === "open" ? "latest" : "open")}
+                aria-label={
+                  focusMode === "open"
+                    ? "今は先頭未確定。押すと最新入力に切り替えて、その記録を選ぶ"
+                    : "今は最新入力。押すと先頭未確定に切り替えて、その記録を選ぶ"
+                }
+                className="mb-0.5 h-10 shrink-0 rounded-full bg-primary px-3 text-xs font-medium text-primary-fg"
+              >
+                {focusMode === "open" ? "先頭未確定" : "最新入力"}
+              </button>
+            </div>
           </div>
-          <p className="pb-1 text-sm tabular-nums text-muted">{levels.length}回</p>
+          <p className="shrink-0 pb-1 text-sm tabular-nums text-muted">{levels.length}回</p>
         </div>
 
         <div className="mt-3 flex gap-2">
@@ -869,8 +911,22 @@ export function GrowthMemo() {
                 ))}
               </span>
             </div>
+            {levels.some((row) => row.confirmed) ? (
+              <button
+                type="button"
+                aria-expanded={!foldConfirmed}
+                onClick={() => setFoldConfirmed((current) => !current)}
+                className="mb-2 h-11 w-full rounded-xl border border-border bg-surface-2 text-sm font-medium text-fg"
+              >
+                {foldConfirmed
+                  ? `確定済みを${levels.filter((row) => row.confirmed).length}件表示`
+                  : "確定済みを畳む"}
+              </button>
+            ) : null}
             <ol className="flex flex-col gap-1">
-              {levels.map((row, index) => {
+              {visibleRecordIndexes(levels, foldConfirmed).map((index) => {
+                const row = levels[index];
+                if (!row) return null;
                 const selected = editing === index;
                 const marked = levelLabel(afterLevel, index);
                 const rowClass =
@@ -938,6 +994,11 @@ export function GrowthMemo() {
                 );
               })}
             </ol>
+            {foldConfirmed && levels.every((row) => row.confirmed) ? (
+              <p className="rounded-xl border border-dashed border-border px-3 py-4 text-center text-sm text-muted">
+                未確定の記録はありません。
+              </p>
+            ) : null}
           </div>
         )}
         <p className="mt-3 text-xs text-muted">
@@ -949,7 +1010,7 @@ export function GrowthMemo() {
         <h2 className="text-sm font-medium text-muted">抽出</h2>
 
         <h3 className="mt-3 text-sm font-medium text-fg">合計能力値</h3>
-        <p className="mt-1 text-xs text-muted">未確定で、伸びた能力がこの個数以下の記録があるキャラ。</p>
+        <p className="mt-1 text-xs text-muted">未確定のうち一番低い記録の、伸びた能力がこの個数以下のキャラ。</p>
         <div className="mt-2 flex items-center gap-2">
           <label className="flex h-12 min-w-0 flex-1 items-center gap-2 rounded-full border border-border bg-surface px-3 text-sm text-fg">
             <span className="shrink-0">伸びが</span>
@@ -982,9 +1043,10 @@ export function GrowthMemo() {
         <ExtractedNames
           names={lowNames}
           active={state.active}
-          label={(name) =>
-            `${(state.records[name] ?? []).filter((row) => !row.confirmed && grownCount(row) <= growthCap).length}件`
-          }
+          label={(name) => {
+            const row = firstOpenRow(state.records[name]);
+            return row ? `${grownCount(row)}個` : "";
+          }}
           onPick={openExtracted}
         />
 
