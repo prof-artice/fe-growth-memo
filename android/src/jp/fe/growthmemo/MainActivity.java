@@ -9,9 +9,11 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import java.io.IOException;
+import java.util.HashMap;
+import java.util.Map;
 
 public class MainActivity extends Activity {
-    private static final String HOST = "appassets.androidplatform.net";
+    private static final String PAGE = "https://appassets.androidplatform.net/assets/index.html";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -22,22 +24,30 @@ public class MainActivity extends Activity {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
         settings.setMediaPlaybackRequiresUserGesture(false);
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
-                if (uri == null || !"https".equals(uri.getScheme()) || !HOST.equals(uri.getHost())) {
-                    return null;
-                }
+                if (uri == null || !"/assets/index.html".equals(uri.getPath())) return null;
                 try {
-                    return new WebResourceResponse("text/html", "utf-8", getAssets().open("index.html"));
+                    Map<String, String> headers = new HashMap<>();
+                    headers.put("Content-Type", "text/html; charset=utf-8");
+                    headers.put("Cache-Control", "no-cache");
+                    return new WebResourceResponse(
+                            "text/html",
+                            "utf-8",
+                            200,
+                            "OK",
+                            headers,
+                            getAssets().open("index.html"));
                 } catch (IOException error) {
                     return null;
                 }
             }
         });
         setContentView(webView);
-        webView.loadUrl("https://" + HOST + "/index.html");
+        webView.loadUrl(PAGE);
     }
 }
