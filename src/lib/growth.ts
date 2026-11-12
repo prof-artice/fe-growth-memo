@@ -30,6 +30,27 @@ export function clampAfterLevel(value: number): number {
   return Math.min(99, Math.max(1, Math.round(value)));
 }
 
+export type StatValues = Partial<Record<StatId, number>>;
+
+export function clampStatValue(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(999, Math.max(0, Math.round(value)));
+}
+
+/** Stat value coming into this record. `start` is the value before the lowest record. */
+export function statBefore(start: number | null | undefined, rows: Growth[], index: number, id: StatId): number | null {
+  if (start === null || start === undefined || !Number.isFinite(start)) return null;
+  let value = start;
+  for (let i = 0; i < index; i++) if (rows[i]?.[id]) value += 1;
+  return value;
+}
+
+/** Grown stats show `12 → 13`. Others show the value before this record. */
+export function statChangeLabel(before: number | null, grew: boolean): string {
+  if (before === null) return grew ? "伸びた" : "—";
+  return grew ? `${before} → ${before + 1}` : String(before);
+}
+
 export function levelEnds(afterLevel: number, index: number): { before: number; after: number } {
   const after = afterLevel + index;
   return { before: after - 1, after };
@@ -58,20 +79,28 @@ export function visibleRecordIndexes(rows: Growth[], folded: boolean): number[] 
     return !!row && !row.confirmed;
   });
 }
-export function firstOpenRow(rows: Growth[] | undefined): Growth | null {
-  if (!rows?.length) return null;
-  return rows.find((row) => !row.confirmed) ?? null;
+/** The nth unconfirmed row, counting from the lowest level. `nth` starts at 1. */
+export function nthOpenRow(rows: Growth[] | undefined, nth: number): Growth | null {
+  if (!rows?.length || !Number.isFinite(nth) || nth < 1) return null;
+  let seen = 0;
+  for (const row of rows) {
+    if (row.confirmed) continue;
+    seen += 1;
+    if (seen === Math.round(nth)) return row;
+  }
+  return null;
 }
 
-/** Characters whose first unconfirmed row grew at most `maxGrown` stats. */
+/** Characters whose nth unconfirmed row grew at most `maxGrown` stats. */
 export function unitsWithOpenSparseGrowth(
   names: string[],
   records: Record<string, Growth[]>,
+  nth: number,
   maxGrown: number,
 ): string[] {
-  if (!Number.isFinite(maxGrown)) return [];
+  if (!Number.isFinite(nth) || !Number.isFinite(maxGrown)) return [];
   return names.filter((name) => {
-    const row = firstOpenRow(records[name]);
+    const row = nthOpenRow(records[name], nth);
     return row !== null && grownCount(row) <= maxGrown;
   });
 }
@@ -80,7 +109,13 @@ export function grownCount(row: Growth): number {
   return STATS.reduce((count, stat) => count + (row[stat.id] ? 1 : 0), 0);
 }
 
-/** Characters with an unconfirmed row where `stat` did not grow. */
+/** Characters who have records, and none of those records are unconfirmed. */
+export function unitsWithNoOpenGrowth(names: string[], records: Record<string, Growth[]>): string[] {
+  return names.filter((name) => {
+    const rows = records[name];
+    return !!rows?.length && rows.every((row) => row.confirmed);
+  });
+}
 export function unitsMissingStat(names: string[], records: Record<string, Growth[]>, stat: StatId): string[] {
   return names.filter((name) => {
     const rows = records[name];
@@ -89,7 +124,23 @@ export function unitsMissingStat(names: string[], records: Record<string, Growth
   });
 }
 
-/** ON confirms this row and every earlier row. OFF clears this row and every later row. */
+/** Roster order, with any saved order applied and unknown names kept at the end. */
+export function orderUnits(units: Unit[], order: string[]): Unit[] {
+  const byName = new Map(units.map((unit) => [unit.name, unit]));
+  const seen = new Set<string>();
+  const ranked: Unit[] = [];
+  for (const name of order) {
+    const unit = byName.get(name);
+    if (!unit || seen.has(name)) continue;
+    seen.add(name);
+    ranked.push(unit);
+  }
+  for (const unit of units) {
+    if (seen.has(unit.name)) continue;
+    ranked.push(unit);
+  }
+  return ranked;
+}
 export function applyConfirmed(levels: Growth[], index: number, on: boolean): Growth[] {
   return levels.map((row, i) => {
     if (on ? i <= index : i >= index) return { ...row, confirmed: on };
@@ -282,8 +333,10 @@ export function growthTable(
   order: string[],
   separator: "," | "\t",
   bases: Record<string, number> = {},
+  stats: Record<string, StatValues> = {},
+  classes: Record<string, string> = {},
 ): string {
-  const header = ["キャラ", "回", "レベル", "確定", ...STATS.map((stat) => stat.label)];
+  const header = ["キャラ", "兵種", "回", "レベル", "確定", ...STATS.map((stat) => stat.label)];
   const lines = [header.map((cell) => tableCell(cell, separator)).join(separator)];
   const names = [...order, ...Object.keys(records).filter((name) => !order.includes(name))];
   for (const name of names) {
@@ -292,13 +345,179 @@ export function growthTable(
     rows.forEach((row, index) => {
       const cells = [
         name,
+        classes[name] || "平民",
         String(index + 1),
         levelLabel(afterLevel, index),
         row.confirmed ? "1" : "0",
-        ...STATS.map((stat) => (row[stat.id] ? "1" : "0")),
+        ...STATS.map((stat) => {
+          const before = statBefore(stats[name]?.[stat.id], rows, index, stat.id);
+          if (before === null) return row[stat.id] ? "1" : "0";
+          return row[stat.id] ? `${before}→${before + 1}` : String(before);
+        }),
       ];
       lines.push(cells.map((cell) => tableCell(cell, separator)).join(separator));
     });
   }
   return `\uFEFF${lines.join("\r\n")}\r\n`;
+}
+
+export type ParsedGrowthTable = {
+  records: Record<string, Growth[]>;
+  bases: Record<string, number>;
+  names: string[];
+  stats: Record<string, StatValues>;
+  classes: Record<string, string>;
+};
+
+function parseDelimited(text: string, separator: "," | "\t"): string[][] {
+  const src = text.replace(/^\uFEFF/, "");
+  if (separator === "\t") {
+    return src
+      .split(/\r?\n/)
+      .filter((line) => line.trim() !== "")
+      .map((line) => line.split("\t").map((cell) => cell.trim()));
+  }
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let quoted = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i] ?? "";
+    if (quoted) {
+      if (ch === '"') {
+        if (src[i + 1] === '"') {
+          cell += '"';
+          i += 1;
+        } else quoted = false;
+      } else cell += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ",") {
+      row.push(cell.trim());
+      cell = "";
+    } else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && src[i + 1] === "\n") i += 1;
+      row.push(cell.trim());
+      if (row.some((value) => value !== "")) rows.push(row);
+      row = [];
+      cell = "";
+    } else cell += ch;
+  }
+  row.push(cell.trim());
+  if (row.some((value) => value !== "")) rows.push(row);
+  return rows;
+}
+
+function truthyCell(value: string | undefined): boolean {
+  const text = (value ?? "").trim().toLowerCase();
+  return text === "1" || text === "true" || text === "○" || text === "◯" || text === "伸びた";
+}
+
+function readStatCell(raw: string): { kind: "arrow" | "number" | "flag"; grew: boolean; before: number | null } {
+  const text = raw.trim();
+  const arrow = text.match(/^(\d+)\s*(?:→|->|⇒)\s*(\d+)$/);
+  if (arrow) return { kind: "arrow", grew: true, before: Number(arrow[1]) };
+  if (/^\d+$/.test(text)) return { kind: "number", grew: false, before: Number(text) };
+  return { kind: "flag", grew: truthyCell(text), before: null };
+}
+
+function levelAfter(label: string): number | null {
+  const match = label.trim().match(/(\d+)\s*(?:→|->|⇒)\s*(\d+)/);
+  if (!match) return null;
+  return Number(match[2]);
+}
+
+/** Reads a table written by `growthTable`. Unknown characters are returned in `names`. */
+export function parseGrowthTable(
+  text: string,
+  separator: "," | "\t",
+): { ok: true; data: ParsedGrowthTable } | { ok: false; error: string } {
+  const rows = parseDelimited(text, separator);
+  const header = rows[0];
+  if (!header) return { ok: false, error: "中身が空です" };
+  const columns = new Map(header.map((name, index) => [name, index]));
+  const nameAt = columns.get("キャラ");
+  if (nameAt === undefined) return { ok: false, error: "キャラ列がありません" };
+  const roundAt = columns.get("回");
+  const classAt = columns.get("兵種");
+  const levelAt = columns.get("レベル");
+  const confirmedAt = columns.get("確定");
+  const statAt = STATS.map((stat) => columns.get(stat.label));
+  if (statAt.every((index) => index === undefined)) return { ok: false, error: "能力の列がありません" };
+
+  const incoming = new Map<
+    string,
+    { index: number; growth: Growth; after: number | null; readings: ReturnType<typeof readStatCell>[] }[]
+  >();
+  const classNames = new Map<string, string>();
+  const seenCount = new Map<string, number>();
+  for (const cells of rows.slice(1)) {
+    const name = cells[nameAt]?.trim() ?? "";
+    if (!name) continue;
+    if (classAt !== undefined) {
+      const picked = cells[classAt]?.trim() ?? "";
+      if (picked) classNames.set(name, picked);
+    }
+    const readings = STATS.map((stat, statIndex) => {
+      const column = statAt[statIndex];
+      return readStatCell(column === undefined ? "" : (cells[column] ?? ""));
+    });
+    const growth = emptyGrowth();
+    if (confirmedAt !== undefined) growth.confirmed = truthyCell(cells[confirmedAt]);
+    const round = roundAt === undefined ? Number.NaN : Number(cells[roundAt]);
+    const index = Number.isFinite(round) && round >= 1 ? Math.round(round) - 1 : (seenCount.get(name) ?? 0);
+    seenCount.set(name, index + 1);
+    const after = levelAt === undefined ? null : levelAfter(cells[levelAt] ?? "");
+    const used = incoming.get(name) ?? [];
+    const previous = used.findIndex((row) => row.index === index);
+    if (previous >= 0) used[previous] = { index, growth, after, readings };
+    else used.push({ index, growth, after, readings });
+    incoming.set(name, used);
+  }
+  if (incoming.size === 0) return { ok: false, error: "記録の行がありません" };
+
+  const records: Record<string, Growth[]> = {};
+  const bases: Record<string, number> = {};
+  const stats: Record<string, StatValues> = {};
+  const classes: Record<string, string> = {};
+  const names: string[] = [];
+  for (const [name, rowsForName] of incoming) {
+    names.push(name);
+    const sorted = rowsForName.slice().sort((a, b) => a.index - b.index);
+    const valueMode = sorted.some((row) =>
+      row.readings.some((cell) => cell.kind === "arrow" || (cell.kind === "number" && (cell.before ?? 0) > 1)),
+    );
+    for (const row of sorted) {
+      STATS.forEach((stat, statIndex) => {
+        const cell = row.readings[statIndex];
+        row.growth[stat.id] = valueMode
+          ? cell?.kind === "arrow"
+          : cell?.kind === "number"
+            ? cell.before === 1
+            : Boolean(cell?.grew);
+      });
+    }
+    const last = sorted[sorted.length - 1]?.index ?? -1;
+    const levels = Array.from({ length: last + 1 }, () => emptyGrowth());
+    for (const row of sorted) levels[row.index] = row.growth;
+    records[name] = levels;
+    const anchor = sorted.find((row) => row.after !== null);
+    bases[name] = anchor ? clampAfterLevel((anchor.after ?? DEFAULT_AFTER_LEVEL) - anchor.index) : DEFAULT_AFTER_LEVEL;
+    const sheet: StatValues = {};
+    if (valueMode) {
+      STATS.forEach((stat, statIndex) => {
+        const found = sorted.find((row) => row.readings[statIndex]?.before !== null);
+        const before = found?.readings[statIndex]?.before;
+        if (!found || before === null || before === undefined) return;
+        let gains = 0;
+        for (const row of sorted) {
+          if (row.index >= found.index) break;
+          if (row.growth[stat.id]) gains += 1;
+        }
+        sheet[stat.id] = clampStatValue(before - gains);
+      });
+    }
+    if (classNames.has(name)) classes[name] = classNames.get(name) ?? "平民";
+    if (Object.keys(sheet).length > 0) stats[name] = sheet;
+  }
+  return { ok: true, data: { records, bases, names, stats, classes } };
 }

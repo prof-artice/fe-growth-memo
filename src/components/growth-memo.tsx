@@ -1,5 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Mic, RotateCcw, Search } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { ArrowUpDown, GripVertical, Mic, RotateCcw, Search } from "lucide-react";
+import {
+  CLASS_RANKS,
+  CLASSES,
+  classInfo,
+  classesInRank,
+  raiseInitialsForClass,
+  type ClassRank,
+} from "@/lib/classes";
 import {
   DEFAULT_AFTER_LEVEL,
   KAI_ROSTER,
@@ -8,9 +16,10 @@ import {
   STAT_REAR,
   STATS,
   clampAfterLevel,
+  clampStatValue,
   defaultRecordIndex,
   emptyGrowth,
-  firstOpenRow,
+  nthOpenRow,
   grownCount,
   growthRate,
   growthTable,
@@ -19,11 +28,16 @@ import {
   matchesQuery,
   matchSpokenName,
   normalizeSpeech,
+  orderUnits,
+  parseGrowthTable,
   sanitizeGrowth,
   skipLevel,
+  statBefore,
+  statChangeLabel,
   applyConfirmed,
   unitsWithOpenSparseGrowth,
   unitsMissingStat,
+  unitsWithNoOpenGrowth,
   visibleRecordIndexes,
   type Growth,
   type RecordFocus,
@@ -33,12 +47,28 @@ import {
 
 const STORAGE_KEY = "fe-kai-growth-v1";
 const FOCUS_KEY = "fe-kai-growth-focus";
+const WAKE_KEY = "fe-kai-wake-seconds";
+
+function readWakeSeconds(): number | null {
+  try {
+    const raw = localStorage.getItem(WAKE_KEY);
+    if (!raw) return null;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed < 1) return null;
+    return Math.min(999999, Math.round(parsed));
+  } catch {
+    return null;
+  }
+}
 
 type SaveState = {
   active: string;
   records: Record<string, Growth[]>;
   bases: Record<string, number>;
   extras: Unit[];
+  order: string[];
+  stats: Record<string, Partial<Record<StatId, number>>>;
+  classes: Record<string, string>;
 };
 
 type UndoSnap = {
@@ -58,6 +88,9 @@ const INITIAL: SaveState = {
   records: {},
   bases: {},
   extras: [],
+  order: [],
+  stats: {},
+  classes: {},
 };
 
 function loadSave(): SaveState {
@@ -84,11 +117,33 @@ function loadSave(): SaveState {
             !!unit && typeof unit === "object" && typeof unit.name === "string" && Array.isArray(unit.readings),
         )
       : [];
+    const order = Array.isArray(parsed.order) ? parsed.order.filter((name): name is string => typeof name === "string") : [];
+    const stats: Record<string, Partial<Record<StatId, number>>> = {};
+    if (parsed.stats && typeof parsed.stats === "object") {
+      for (const [name, sheet] of Object.entries(parsed.stats)) {
+        if (!sheet || typeof sheet !== "object") continue;
+        const next: Partial<Record<StatId, number>> = {};
+        for (const stat of STATS) {
+          const value = (sheet as Record<string, unknown>)[stat.id];
+          if (typeof value === "number" && Number.isFinite(value)) next[stat.id] = clampStatValue(value);
+        }
+        if (Object.keys(next).length > 0) stats[name] = next;
+      }
+    }
+    const classes: Record<string, string> = {};
+    if (parsed.classes && typeof parsed.classes === "object") {
+      for (const [name, value] of Object.entries(parsed.classes)) {
+        if (typeof value === "string" && CLASSES.some((item) => item.name === value)) classes[name] = value;
+      }
+    }
     return {
       active: typeof parsed.active === "string" ? parsed.active : INITIAL.active,
       records,
       bases,
       extras,
+      order,
+      stats,
+      classes,
     };
   } catch {
     return INITIAL;
@@ -220,6 +275,224 @@ function isStandalone() {
   );
 }
 
+function ClassPicker({
+  current,
+  onPick,
+  onClose,
+}: {
+  current: string;
+  onPick: (name: string) => void;
+  onClose: () => void;
+}) {
+  const [rank, setRank] = useState<ClassRank | null>(null);
+  const choices = rank ? classesInRank(rank) : [];
+  return (
+    <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/60" onClick={onClose}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="兵種"
+        className="flex max-h-[85dvh] w-full max-w-3xl flex-col rounded-t-2xl border border-border bg-bg shadow-xl"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-center justify-between gap-3 px-4 pt-4">
+          <h2 className="font-display text-xl font-bold text-fg">{rank ?? "階級"}</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-10 rounded-full border border-border bg-surface px-3 text-sm font-medium text-fg"
+          >
+            閉じる
+          </button>
+        </div>
+        <p className="px-4 pt-1 text-xs text-muted">
+          {rank
+            ? "今のレベルで最低保証に足りない分だけ初期値を上げます。別の兵種にしても、上がった分は残ります。"
+            : "まず階級を選んでください。新しいキャラの初期兵種は平民です。"}
+        </p>
+        <div className="mt-2 min-h-0 flex-1 overflow-y-auto px-3 pb-6">
+          {rank ? (
+            <button
+              type="button"
+              onClick={() => setRank(null)}
+              className="mb-2 h-11 w-full rounded-xl border border-border bg-surface text-sm font-medium text-fg"
+            >
+              階級に戻る
+            </button>
+          ) : null}
+          <div className="grid grid-cols-2 gap-2">
+            {(rank ? choices : CLASS_RANKS).map((item) => {
+              const name = typeof item === "string" ? item : item.name;
+              const selected = name === current;
+              return (
+                <button
+                  key={name}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => (rank ? onPick(name) : setRank(name as ClassRank))}
+                  className={
+                    "h-12 rounded-xl px-2 text-sm font-bold " +
+                    (selected ? "bg-primary text-primary-fg" : "bg-surface-2 text-fg")
+                  }
+                >
+                  {name}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function moveName(names: string[], from: number, to: number): string[] {
+  if (from === to || from < 0 || to < 0 || from >= names.length || to >= names.length) return names;
+  const next = names.slice();
+  const [item] = next.splice(from, 1);
+  if (!item) return names;
+  next.splice(to, 0, item);
+  return next;
+}
+
+function OrderPanel({
+  names,
+  active,
+  onChange,
+  onClose,
+}: {
+  names: string[];
+  active: string;
+  onChange: (names: string[]) => void;
+  onClose: () => void;
+}) {
+  const [items, setItems] = useState(names);
+  const itemsRef = useRef(names);
+  const listRef = useRef<HTMLUListElement>(null);
+  const drag = useRef<{ index: number; y: number; pointerId: number; height: number } | null>(null);
+  const [dragging, setDragging] = useState<number | null>(null);
+  itemsRef.current = items;
+
+  const onChangeRef = useRef(onChange);
+  const onCloseRef = useRef(onClose);
+  onChangeRef.current = onChange;
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      onChangeRef.current(itemsRef.current);
+      onCloseRef.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = previous;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, []);
+
+  function commit() {
+    onChange(itemsRef.current);
+  }
+
+  function close() {
+    commit();
+    onClose();
+  }
+
+  function onPointerDown(event: ReactPointerEvent<HTMLButtonElement>, index: number) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const row = event.currentTarget.closest("li");
+    drag.current = {
+      index,
+      y: event.clientY,
+      pointerId: event.pointerId,
+      height: row?.getBoundingClientRect().height || 48,
+    };
+    setDragging(index);
+  }
+
+  function onPointerMove(event: ReactPointerEvent<HTMLButtonElement>) {
+    const current = drag.current;
+    if (!current || event.pointerId !== current.pointerId) return;
+    const list = listRef.current;
+    if (list) {
+      const bounds = list.getBoundingClientRect();
+      if (event.clientY < bounds.top + 36) list.scrollTop -= 16;
+      else if (event.clientY > bounds.bottom - 36) list.scrollTop += 16;
+    }
+    const shift = Math.round((event.clientY - current.y) / current.height);
+    if (shift === 0) return;
+    const next = Math.min(itemsRef.current.length - 1, Math.max(0, current.index + shift));
+    if (next === current.index) return;
+    const reordered = moveName(itemsRef.current, current.index, next);
+    itemsRef.current = reordered;
+    setItems(reordered);
+    current.index = next;
+    current.y += shift * current.height;
+    setDragging(next);
+  }
+
+  function finish(event: ReactPointerEvent<HTMLButtonElement>) {
+    if (!drag.current || event.pointerId !== drag.current.pointerId) return;
+    drag.current = null;
+    setDragging(null);
+    commit();
+  }
+
+  return (
+    <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/60" onClick={close}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="並び順"
+        className="flex max-h-[85dvh] w-full max-w-3xl flex-col rounded-t-2xl border border-border bg-bg shadow-xl"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-center justify-between gap-3 px-4 pt-4">
+          <h2 className="font-display text-xl font-bold text-fg">並び順</h2>
+          <button
+            type="button"
+            onClick={close}
+            className="h-10 rounded-full border border-border bg-surface px-3 text-sm font-medium text-fg"
+          >
+            閉じる
+          </button>
+        </div>
+        <p className="px-4 pt-1 text-xs text-muted">左のつまみを上下にドラッグします。</p>
+        <ul ref={listRef} className="mt-2 min-h-0 flex-1 overflow-y-auto px-3 pb-6">
+          {items.map((name, index) => (
+            <li key={name} className="flex items-center gap-2 border-b border-border py-1">
+              <button
+                type="button"
+                aria-label={`${name}を移動`}
+                className={
+                  "flex h-12 w-12 shrink-0 items-center justify-center rounded-xl " +
+                  (dragging === index ? "bg-primary text-primary-fg" : "bg-surface-2 text-muted")
+                }
+                style={{ touchAction: "none" }}
+                onPointerDown={(event) => onPointerDown(event, index)}
+                onPointerMove={onPointerMove}
+                onPointerUp={finish}
+                onPointerCancel={finish}
+              >
+                <GripVertical className="size-5" aria-hidden="true" />
+              </button>
+              <span className={"min-w-0 truncate text-base " + (name === active ? "font-bold text-gold" : "text-fg")}>
+                {name}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
 function ExtractedNames({
   names,
   active,
@@ -272,11 +545,24 @@ export function GrowthMemo() {
   const [iosHint, setIosHint] = useState(false);
   const [androidHint, setAndroidHint] = useState(false);
   const [installEvent, setInstallEvent] = useState<InstallPrompt | null>(null);
+  const [openNth, setOpenNth] = useState(1);
+  const [nthDraft, setNthDraft] = useState<string | null>(null);
   const [growthCap, setGrowthCap] = useState(2);
   const [capDraft, setCapDraft] = useState<string | null>(null);
   const [lowNames, setLowNames] = useState<string[] | null>(null);
   const [missStat, setMissStat] = useState<StatId>("hp");
   const [statNames, setStatNames] = useState<string[] | null>(null);
+  const [closedNames, setClosedNames] = useState<string[] | null>(null);
+  const [sorting, setSorting] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [importNote, setImportNote] = useState("");
+  const [statDraft, setStatDraft] = useState<Partial<Record<StatId, string>>>({});
+  const [pickingClass, setPickingClass] = useState(false);
+  const [wakeSeconds, setWakeSeconds] = useState<number | null>(null);
+  const [wakeDraft, setWakeDraft] = useState<string | null>(null);
+  const [wakeSupported, setWakeSupported] = useState(true);
+  const csvInputRef = useRef<HTMLInputElement>(null);
+  const tsvInputRef = useRef<HTMLInputElement>(null);
   const [focusMode, setFocusMode] = useState<RecordFocus>("open");
   const [foldConfirmed, setFoldConfirmed] = useState(true);
   const recRef = useRef<SpeechRecLike | null>(null);
@@ -285,6 +571,8 @@ export function GrowthMemo() {
   useEffect(() => {
     setState(loadSave());
     setFocusMode(localStorage.getItem(FOCUS_KEY) === "latest" ? "latest" : "open");
+    setWakeSeconds(readWakeSeconds());
+    setWakeSupported("wakeLock" in navigator);
     setReady(true);
   }, []);
 
@@ -292,6 +580,59 @@ export function GrowthMemo() {
     if (!ready) return;
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   }, [state, ready]);
+
+  useEffect(() => {
+    if (!ready || wakeSeconds === null || !wakeSupported) return;
+    const nav = navigator as Navigator & {
+      wakeLock?: { request: (type: "screen") => Promise<{ release: () => Promise<void> }> };
+    };
+    let sentinel: { release: () => Promise<void> } | null = null;
+    let timer = 0;
+    let stopped = false;
+
+    async function acquire() {
+      if (stopped || document.visibilityState !== "visible" || sentinel || !nav.wakeLock) return;
+      try {
+        sentinel = await nav.wakeLock.request("screen");
+      } catch {
+        sentinel = null;
+      }
+    }
+
+    function arm() {
+      window.clearTimeout(timer);
+      void acquire();
+      timer = window.setTimeout(() => {
+        void sentinel?.release();
+        sentinel = null;
+      }, wakeSeconds! * 1000);
+    }
+
+    function onActivity() {
+      if (document.visibilityState === "visible") arm();
+    }
+
+    function onVisibility() {
+      if (document.visibilityState === "visible") arm();
+      else {
+        void sentinel?.release();
+        sentinel = null;
+      }
+    }
+
+    arm();
+    window.addEventListener("pointerdown", onActivity, { passive: true });
+    window.addEventListener("keydown", onActivity);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+      window.removeEventListener("pointerdown", onActivity);
+      window.removeEventListener("keydown", onActivity);
+      document.removeEventListener("visibilitychange", onVisibility);
+      void sentinel?.release();
+    };
+  }, [ready, wakeSeconds, wakeSupported]);
 
   useEffect(() => {
     return () => {
@@ -312,7 +653,12 @@ export function GrowthMemo() {
       setInstallEvent(event as InstallPrompt);
     };
     window.addEventListener("beforeinstallprompt", onPrompt);
-    if (import.meta.env.PROD && "serviceWorker" in navigator) {
+    if (
+      import.meta.env.PROD &&
+      location.protocol !== "file:" &&
+      !(window as Window & { __FE_LOCAL__?: boolean }).__FE_LOCAL__ &&
+      "serviceWorker" in navigator
+    ) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
     return () => {
@@ -320,7 +666,7 @@ export function GrowthMemo() {
     };
   }, []);
 
-  const units = useMemo(() => [...KAI_ROSTER, ...state.extras], [state.extras]);
+  const units = useMemo(() => orderUnits([...KAI_ROSTER, ...state.extras], state.order), [state.extras, state.order]);
   const levels = state.records[state.active] ?? [];
   const visible = units.filter((unit) => matchesQuery(unit, query));
   const voiceOptions = voiceNote.startsWith("候補:")
@@ -345,6 +691,7 @@ export function GrowthMemo() {
     setState((current) => ({ ...current, active: name }));
     setEditing(index);
     setDraft(row ? { ...row } : emptyGrowth());
+    setStatDraft({});
     if (!scroll || index === null) return;
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
@@ -413,7 +760,7 @@ export function GrowthMemo() {
 
   function restoreUndo() {
     if (!undo) return;
-    setState(undo.state);
+    setState({ ...undo.state, order: state.order });
     setEditing(undo.editing);
     setDraft(undo.draft);
     setUndo(null);
@@ -540,13 +887,20 @@ export function GrowthMemo() {
     );
   }
 
-  function extractLowGrowth() {
-    const raw = capDraft ?? String(growthCap);
+  function boundedCount(raw: string, fallback: number, max: number) {
     const parsed = Number(raw.replace(/\D/g, ""));
-    const cap = raw !== "" && Number.isFinite(parsed) ? Math.min(9, Math.max(0, Math.round(parsed))) : growthCap;
+    if (raw === "" || !Number.isFinite(parsed)) return fallback;
+    return Math.min(max, Math.max(1, Math.round(parsed)));
+  }
+
+  function extractLowGrowth() {
+    const nth = boundedCount(nthDraft ?? String(openNth), openNth, 99);
+    const cap = boundedCount(capDraft ?? String(growthCap), growthCap, 9);
+    setOpenNth(nth);
     setGrowthCap(cap);
+    setNthDraft(null);
     setCapDraft(null);
-    setLowNames(unitsWithOpenSparseGrowth(units.map((unit) => unit.name), state.records, cap));
+    setLowNames(unitsWithOpenSparseGrowth(units.map((unit) => unit.name), state.records, nth, cap));
   }
 
   function openExtracted(name: string) {
@@ -559,6 +913,10 @@ export function GrowthMemo() {
     setStatNames(unitsMissingStat(units.map((unit) => unit.name), state.records, missStat));
   }
 
+  function extractNoOpen() {
+    setClosedNames(unitsWithNoOpenGrowth(units.map((unit) => unit.name), state.records));
+  }
+
   function saveTable(kind: "csv" | "tsv") {
     const separator = kind === "csv" ? "," : "\t";
     const text = growthTable(
@@ -566,6 +924,8 @@ export function GrowthMemo() {
       units.map((unit) => unit.name),
       separator,
       state.bases,
+      state.stats,
+      state.classes,
     );
     const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -576,12 +936,82 @@ export function GrowthMemo() {
     URL.revokeObjectURL(url);
   }
 
+  function clearAllRecords() {
+    remember("全員の成長記録を消しました", { ...state, records: {}, bases: {}, stats: {} }, null, emptyGrowth());
+    setConfirmClear(false);
+    setLowNames(null);
+    setStatNames(null);
+    setClosedNames(null);
+    setImportNote("");
+  }
+
+  function importTable(kind: "csv" | "tsv", file: File) {
+    void file.text().then((text) => {
+      const parsed = parseGrowthTable(text, kind === "csv" ? "," : "\t");
+      if (!parsed.ok) {
+        setImportNote(parsed.error);
+        return;
+      }
+      const known = new Set(units.map((unit) => unit.name));
+      const extras = [...state.extras];
+      for (const name of parsed.data.names) {
+        if (known.has(name)) continue;
+        extras.push({ name, readings: [normalizeSpeech(name)] });
+        known.add(name);
+      }
+      const count = Object.values(parsed.data.records).reduce((sum, rows) => sum + rows.length, 0);
+      remember(
+        `${parsed.data.names.length}人・${count}件を読み込みました`,
+        {
+          ...state,
+          records: parsed.data.records,
+          bases: parsed.data.bases,
+          stats: parsed.data.stats,
+          classes: { ...state.classes, ...parsed.data.classes },
+          extras,
+        },
+        null,
+        emptyGrowth(),
+      );
+      setLowNames(null);
+      setStatNames(null);
+      setClosedNames(null);
+      setConfirmClear(false);
+      setImportNote(`${parsed.data.names.length}人・${count}件を読み込みました`);
+    });
+  }
+
   const activeRow = editing === null ? draft : (levels[editing] ?? draft);
   const nextIndex = levels.length + 1;
   const afterLevel = afterOf(state);
   const focusIndex = editing === null ? levels.length : editing;
   const focusLevel = levelEnds(afterLevel, focusIndex);
   const draftingFirst = levels.length === 0;
+  const activeClass = classInfo(state.classes[state.active]);
+
+  function shownStat(id: StatId): number | null {
+    const personal = statBefore(state.stats[state.active]?.[id], levels, focusIndex, id);
+    if (personal === null) return null;
+    return personal + activeClass.bonus[id];
+  }
+
+  function changeClass(name: string) {
+    const info = classInfo(name);
+    const rows = state.records[state.active] ?? [];
+    const through = editing === null ? rows.length - 1 : editing;
+    const sheet = raiseInitialsForClass(state.stats[state.active], rows, info, through);
+    remember(
+      `${info.name}に変更しました`,
+      {
+        ...state,
+        classes: { ...state.classes, [state.active]: info.name },
+        stats: { ...state.stats, [state.active]: sheet },
+      },
+      editing,
+      draft,
+    );
+    setPickingClass(false);
+  }
 
   function statButton(id: StatId) {
     const stat = STATS.find((item) => item.id === id);
@@ -599,8 +1029,58 @@ export function GrowthMemo() {
         }
       >
         <span className="text-center text-sm font-bold leading-tight">{stat.label}</span>
-        <span className="text-xs">{on ? "伸びた" : "—"}</span>
+        <span className="text-center text-xs font-bold tabular-nums leading-tight">
+          {statChangeLabel(shownStat(stat.id), on)}
+        </span>
       </button>
+    );
+  }
+
+  function commitStat(id: StatId) {
+    const raw = statDraft[id];
+    if (raw === undefined) return;
+    const digits = raw.replace(/\D/g, "");
+    setState((current) => {
+      const sheet = { ...(current.stats[current.active] ?? {}) };
+      if (digits === "") delete sheet[id];
+      else sheet[id] = clampStatValue(Number(digits));
+      return { ...current, stats: { ...current.stats, [current.active]: sheet } };
+    });
+    setStatDraft((current) => {
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+  }
+
+  function statRateCard(stat: (typeof STATS)[number]) {
+    const { hits, total } = growthRate(levels, stat.id);
+    const pct = total === 0 ? null : Math.round((hits / total) * 100);
+    const stored = state.stats[state.active]?.[stat.id];
+    const shown = statDraft[stat.id] ?? (stored === undefined ? "" : String(stored));
+    const editable = focusIndex === 0;
+    return (
+      <div key={stat.id} className="rounded-xl bg-surface px-1 py-2 text-center">
+        <p className="text-xs text-muted">{stat.short}</p>
+        <input
+          type="text"
+          inputMode="numeric"
+          autoComplete="off"
+          aria-label={`${stat.label}の初期値`}
+          disabled={!editable}
+          value={shown}
+          onFocus={() => setStatDraft((current) => ({ ...current, [stat.id]: shown }))}
+          onChange={(event) =>
+            setStatDraft((current) => ({ ...current, [stat.id]: event.target.value.replace(/\D/g, "").slice(0, 3) }))
+          }
+          onBlur={() => commitStat(stat.id)}
+          className="mt-1 h-10 w-full rounded-md border border-border bg-surface-2 text-center text-sm font-bold tabular-nums text-fg outline-none disabled:opacity-70"
+        />
+        <p className="font-display text-lg font-bold tabular-nums text-fg">{pct === null ? "–" : `${pct}%`}</p>
+        <p className="text-xs tabular-nums text-muted">
+          {hits}/{total}
+        </p>
+      </div>
     );
   }
 
@@ -712,6 +1192,14 @@ export function GrowthMemo() {
               aria-label="キャラクター名で検索"
             />
           </label>
+          <button
+            type="button"
+            onClick={() => setSorting(true)}
+            aria-label="並び順"
+            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-fg"
+          >
+            <ArrowUpDown className="size-5" aria-hidden="true" />
+          </button>
         </div>
         <p className="mt-2 min-h-5 text-sm text-gold" aria-live="polite">
           {voiceNote}
@@ -748,21 +1236,33 @@ export function GrowthMemo() {
           <p className="text-xs text-muted">
             {editing === null ? `${nextIndex}回目` : `${editing + 1}回目を修正`}
           </p>
-          {draftingFirst ? (
-            <LevelAfterField
-              key={state.active}
-              before={focusLevel.before}
-              value={focusLevel.after}
-              onCommit={setAfterLevel}
-              large
-            />
-          ) : (
-            <p className="font-display text-3xl font-bold tabular-nums leading-tight text-fg">
-              {focusLevel.before}
-              <span className="px-1 text-muted">→</span>
-              {focusLevel.after}
-            </p>
-          )}
+          <div className="flex items-end justify-between gap-2">
+            <div className="min-w-0">
+              {draftingFirst ? (
+                <LevelAfterField
+                  key={state.active}
+                  before={focusLevel.before}
+                  value={focusLevel.after}
+                  onCommit={setAfterLevel}
+                  large
+                />
+              ) : (
+                <p className="font-display text-3xl font-bold tabular-nums leading-tight text-fg">
+                  {focusLevel.before}
+                  <span className="px-1 text-muted">→</span>
+                  {focusLevel.after}
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setPickingClass(true)}
+              aria-label={`兵種 ${activeClass.name}`}
+              className="mb-0.5 max-w-[46%] shrink-0 rounded-full bg-surface-2 px-3 py-2 text-center text-sm font-bold leading-tight text-fg"
+            >
+              {activeClass.name}
+            </button>
+          </div>
           <p className="mt-1 text-xs text-muted">
             {draftingFirst
               ? "最初に上がったあとのレベルです。次からは自動で続きます。"
@@ -836,42 +1336,19 @@ export function GrowthMemo() {
 
       <section className="mt-5" aria-label="成長率">
         <h2 className="text-sm font-medium text-muted">成長率</h2>
+        <p className="mt-1 text-xs text-muted">初期値は一番低いレベルのときだけ変更できます。</p>
         <div className="mt-2 grid grid-cols-5 gap-2">
-          {STAT_LEAD.map((stat) => {
-            const { hits, total } = growthRate(levels, stat.id);
-            const pct = total === 0 ? null : Math.round((hits / total) * 100);
-            return (
-              <div key={stat.id} className="rounded-xl bg-surface px-1 py-2 text-center">
-                <p className="text-xs text-muted">{stat.short}</p>
-                <p className="font-display text-lg font-bold tabular-nums text-fg">{pct === null ? "–" : `${pct}%`}</p>
-                <p className="text-xs tabular-nums text-muted">
-                  {hits}/{total}
-                </p>
-              </div>
-            );
-          })}
+          {STAT_LEAD.map((stat) => statRateCard(stat))}
         </div>
         <div className="mt-2 grid grid-cols-4 gap-2">
-          {STAT_REAR.map((stat) => {
-            const { hits, total } = growthRate(levels, stat.id);
-            const pct = total === 0 ? null : Math.round((hits / total) * 100);
-            return (
-              <div key={stat.id} className="rounded-xl bg-surface px-1 py-2 text-center">
-                <p className="text-xs text-muted">{stat.short}</p>
-                <p className="font-display text-lg font-bold tabular-nums text-fg">{pct === null ? "–" : `${pct}%`}</p>
-                <p className="text-xs tabular-nums text-muted">
-                  {hits}/{total}
-                </p>
-              </div>
-            );
-          })}
+          {STAT_REAR.map((stat) => statRateCard(stat))}
         </div>
       </section>
 
       <section className="mt-5" aria-label="記録一覧" ref={recordsRef}>
-        <div className="mb-2 flex items-center justify-between gap-3">
+        <div className="mb-2 flex flex-col gap-2">
           <h2 className="text-sm font-medium text-muted">記録一覧</h2>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <button
               type="button"
               onClick={() => saveTable("csv")}
@@ -886,8 +1363,74 @@ export function GrowthMemo() {
             >
               TSV
             </button>
+            <button
+              type="button"
+              onClick={() => csvInputRef.current?.click()}
+              className="h-10 rounded-full border border-border bg-surface px-3 text-sm font-medium text-fg"
+            >
+              CSV読込
+            </button>
+            <button
+              type="button"
+              onClick={() => tsvInputRef.current?.click()}
+              className="h-10 rounded-full border border-border bg-surface px-3 text-sm font-medium text-fg"
+            >
+              TSV読込
+            </button>
           </div>
         </div>
+        <input
+          ref={csvInputRef}
+          type="file"
+          accept=".csv,text/csv,text/plain"
+          className="hidden"
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (file) importTable("csv", file);
+          }}
+        />
+        <input
+          ref={tsvInputRef}
+          type="file"
+          accept=".tsv,text/tab-separated-values,text/plain"
+          className="hidden"
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (file) importTable("tsv", file);
+          }}
+        />
+        {importNote ? <p className="mb-2 text-xs text-gold">{importNote}</p> : null}
+        {confirmClear ? (
+          <div className="mb-3 rounded-xl border border-border bg-surface-2 p-3">
+            <p className="text-sm text-fg">全員の成長記録を消します。名簿と並び順は残ります。</p>
+            <div className="mt-3 flex gap-2">
+              <button
+                type="button"
+                onClick={clearAllRecords}
+                className="h-11 flex-1 rounded-xl bg-primary text-sm font-bold text-primary-fg"
+              >
+                消す
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmClear(false)}
+                className="h-11 flex-1 rounded-xl border border-border bg-surface text-sm font-medium text-fg"
+              >
+                やめる
+              </button>
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setConfirmClear(true)}
+            className="mb-3 h-10 rounded-full border border-border px-3 text-sm font-medium text-muted"
+          >
+            全記録クリア
+          </button>
+        )}
         <p className="mb-2 text-xs text-muted">
           行を選ぶと修正・スキップ。先頭の→の右だけ変えられ、あとは自動で続きます。
         </p>
@@ -1010,10 +1553,24 @@ export function GrowthMemo() {
         <h2 className="text-sm font-medium text-muted">抽出</h2>
 
         <h3 className="mt-3 text-sm font-medium text-fg">合計能力値</h3>
-        <p className="mt-1 text-xs text-muted">未確定のうち一番低い記録の、伸びた能力がこの個数以下のキャラ。</p>
+        <p className="mt-1 text-xs text-muted">未確定をレベルの低い順に数えて、その回の伸びがこの個数以下のキャラ。確定済みは回数に入りません。</p>
         <div className="mt-2 flex items-center gap-2">
-          <label className="flex h-12 min-w-0 flex-1 items-center gap-2 rounded-full border border-border bg-surface px-3 text-sm text-fg">
-            <span className="shrink-0">伸びが</span>
+          <div className="flex h-12 min-w-0 flex-1 items-center gap-1 rounded-full border border-border bg-surface px-3 text-sm text-fg">
+            <input
+              type="text"
+              inputMode="numeric"
+              autoComplete="off"
+              aria-label="未確定の回数"
+              value={nthDraft ?? String(openNth)}
+              onFocus={() => setNthDraft(String(openNth))}
+              onChange={(event) => setNthDraft(event.target.value.replace(/\D/g, "").slice(0, 2))}
+              onBlur={() => {
+                setOpenNth(boundedCount(nthDraft ?? "", openNth, 99));
+                setNthDraft(null);
+              }}
+              className="h-11 w-11 rounded-lg border border-border bg-surface-2 text-center text-base font-bold tabular-nums text-fg outline-none"
+            />
+            <span className="shrink-0">回目の伸びが</span>
             <input
               type="text"
               inputMode="numeric"
@@ -1023,15 +1580,13 @@ export function GrowthMemo() {
               onFocus={() => setCapDraft(String(growthCap))}
               onChange={(event) => setCapDraft(event.target.value.replace(/\D/g, "").slice(0, 2))}
               onBlur={() => {
-                const raw = capDraft ?? "";
-                const parsed = Number(raw);
-                if (raw !== "" && Number.isFinite(parsed)) setGrowthCap(Math.min(9, Math.max(0, Math.round(parsed))));
+                setGrowthCap(boundedCount(capDraft ?? "", growthCap, 9));
                 setCapDraft(null);
               }}
-              className="h-11 w-12 rounded-lg border border-border bg-surface-2 text-center text-base font-bold tabular-nums text-fg outline-none"
+              className="h-11 w-11 rounded-lg border border-border bg-surface-2 text-center text-base font-bold tabular-nums text-fg outline-none"
             />
             <span className="shrink-0">個以下</span>
-          </label>
+          </div>
           <button
             type="button"
             onClick={extractLowGrowth}
@@ -1044,7 +1599,7 @@ export function GrowthMemo() {
           names={lowNames}
           active={state.active}
           label={(name) => {
-            const row = firstOpenRow(state.records[name]);
+            const row = nthOpenRow(state.records[name], openNth);
             return row ? `${grownCount(row)}個` : "";
           }}
           onPick={openExtracted}
@@ -1084,7 +1639,67 @@ export function GrowthMemo() {
           }
           onPick={openExtracted}
         />
+
+        <h3 className="mt-5 text-sm font-medium text-fg">未確定記録なし</h3>
+        <p className="mt-1 text-xs text-muted">記録が1件以上あり、すべて確定済みのキャラ。</p>
+        <button
+          type="button"
+          onClick={extractNoOpen}
+          className="mt-2 h-12 rounded-full bg-primary px-4 text-sm font-bold text-primary-fg"
+        >
+          抽出
+        </button>
+        <ExtractedNames
+          names={closedNames}
+          active={state.active}
+          label={(name) => `${state.records[name]?.length ?? 0}回`}
+          onPick={openExtracted}
+        />
       </section>
+      <section className="mt-8" aria-label="画面の点灯">
+        <label className="flex h-12 items-center gap-2 rounded-full border border-border bg-surface px-3 text-sm text-fg">
+          <input
+            type="text"
+            inputMode="numeric"
+            autoComplete="off"
+            aria-label="端末をアクティブに保つ秒数"
+            placeholder="未指定"
+            value={wakeDraft ?? (wakeSeconds === null ? "" : String(wakeSeconds))}
+            onFocus={() => setWakeDraft(wakeSeconds === null ? "" : String(wakeSeconds))}
+            onChange={(event) => setWakeDraft(event.target.value.replace(/\D/g, "").slice(0, 6))}
+            onBlur={() => {
+              const raw = (wakeDraft ?? "").replace(/\D/g, "");
+              if (!raw) {
+                setWakeSeconds(null);
+                localStorage.removeItem(WAKE_KEY);
+              } else {
+                const next = Math.min(999999, Math.max(1, Number(raw)));
+                setWakeSeconds(next);
+                localStorage.setItem(WAKE_KEY, String(next));
+              }
+              setWakeDraft(null);
+            }}
+            className="h-11 w-20 rounded-lg border border-border bg-surface-2 text-center text-base font-bold tabular-nums text-fg outline-none placeholder:font-normal placeholder:text-muted"
+          />
+          <span className="min-w-0 leading-tight">秒は端末をアクティブに保つ</span>
+        </label>
+        <p className="mt-2 text-xs text-muted">
+          {wakeSupported
+            ? "空欄のときは端末の設定のままです。秒数を入れると、そのあいだ操作がなくても画面が消えません。"
+            : "このブラウザでは画面のロックを止められません。"}
+        </p>
+      </section>
+      {sorting ? (
+        <OrderPanel
+          names={units.map((unit) => unit.name)}
+          active={state.active}
+          onChange={(order) => setState((current) => ({ ...current, order }))}
+          onClose={() => setSorting(false)}
+        />
+      ) : null}
+      {pickingClass ? (
+        <ClassPicker current={activeClass.name} onPick={changeClass} onClose={() => setPickingClass(false)} />
+      ) : null}
     </main>
   );
 }
