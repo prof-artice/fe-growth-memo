@@ -927,11 +927,19 @@ export function GrowthMemo() {
       state.stats,
       state.classes,
     );
+    const filename = kind === "csv" ? "成長記録.csv" : "成長記録.tsv";
+    const bridge = (
+      window as Window & { AndroidGrowth?: { saveText: (name: string, body: string) => void } }
+    ).AndroidGrowth;
+    if (bridge) {
+      bridge.saveText(filename, text);
+      return;
+    }
     const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = kind === "csv" ? "成長記録.csv" : "成長記録.tsv";
+    link.download = filename;
     link.click();
     URL.revokeObjectURL(url);
   }
@@ -1167,18 +1175,20 @@ export function GrowthMemo() {
         </div>
 
         <div className="mt-3 flex gap-2">
-          <button
-            type="button"
-            onClick={toggleMic}
-            aria-pressed={listening}
-            className={
-              "flex h-12 w-12 shrink-0 items-center justify-center rounded-full border " +
-              (listening ? "border-primary bg-primary text-primary-fg" : "border-border bg-surface text-fg")
-            }
-          >
-            <Mic className="size-5" aria-hidden="true" />
-            <span className="sr-only">{listening ? "音声入力を止める" : "名前をマイクで言う"}</span>
-          </button>
+          {typeof window !== "undefined" && "AndroidGrowth" in window ? null : (
+            <button
+              type="button"
+              onClick={toggleMic}
+              aria-pressed={listening}
+              className={
+                "flex h-12 w-12 shrink-0 items-center justify-center rounded-full border " +
+                (listening ? "border-primary bg-primary text-primary-fg" : "border-border bg-surface text-fg")
+              }
+            >
+              <Mic className="size-5" aria-hidden="true" />
+              <span className="sr-only">{listening ? "音声入力を止める" : "名前をマイクで言う"}</span>
+            </button>
+          )}
           <label className="flex h-12 min-w-0 flex-1 items-center gap-2 rounded-full border border-border bg-surface px-3">
             <Search className="size-4 shrink-0 text-muted" aria-hidden="true" />
             <input
