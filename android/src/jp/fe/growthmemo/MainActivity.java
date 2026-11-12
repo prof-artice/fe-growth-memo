@@ -2,8 +2,10 @@ package jp.fe.growthmemo;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.ActivityNotFoundException;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.DocumentsContract;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -20,19 +22,24 @@ import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
+import org.json.JSONObject;
 
 public class MainActivity extends Activity {
     private static final String PAGE = "https://appassets.androidplatform.net/assets/index.html";
     private static final int REQUEST_OPEN = 1;
     private static final int REQUEST_SAVE = 2;
+    private static final int REQUEST_IMPORT = 3;
 
+    private WebView webView;
     private ValueCallback<Uri[]> uploadCallback;
     private byte[] pendingExport;
+    private String pendingKind = "csv";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         WebView webView = new WebView(this);
+        this.webView = webView;
         webView.setBackgroundColor(0xFF14110E);
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
@@ -46,9 +53,17 @@ public class MainActivity extends Activity {
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
                 if (uploadCallback != null) uploadCallback.onReceiveValue(null);
                 uploadCallback = callback;
-                Intent intent = params.createIntent();
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
-                startActivityForResult(intent, REQUEST_OPEN);
+                intent.setType("*/*");
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                try {
+                    startActivityForResult(intent, REQUEST_OPEN);
+                } catch (ActivityNotFoundException error) {
+                    uploadCallback.onReceiveValue(null);
+                    uploadCallback = null;
+                    return false;
+                }
                 return true;
             }
         });
@@ -98,6 +113,18 @@ public class MainActivity extends Activity {
             pendingExport = null;
             return;
         }
+        if (requestCode == REQUEST_IMPORT) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                String text = null;
+                try (InputStream input = getContentResolver().openInputStream(data.getData())) {
+                    if (input != null) text = readStream(input);
+                } catch (IOException ignored) {
+                    text = null;
+                }
+                deliverImport(pendingKind, text);
+            }
+            return;
+        }
         super.onActivityResult(requestCode, resultCode, data);
     }
 
@@ -111,6 +138,22 @@ public class MainActivity extends Activity {
         }
     }
 
+    private String readStream(InputStream input) throws IOException {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        int read;
+        while ((read = input.read(buffer)) >= 0) output.write(buffer, 0, read);
+        return output.toString(StandardCharsets.UTF_8);
+    }
+
+    private void deliverImport(String kind, String text) {
+        if (webView == null) return;
+        String quoted = text == null ? "null" : JSONObject.quote(text);
+        webView.evaluateJavascript(
+                "window.__feImport&&window.__feImport(" + JSONObject.quote(kind) + "," + quoted + ")",
+                null);
+    }
+
     private final class Bridge {
         @JavascriptInterface
         public void saveText(String filename, String body) {
@@ -121,6 +164,25 @@ public class MainActivity extends Activity {
                 intent.setType("text/plain");
                 intent.putExtra(Intent.EXTRA_TITLE, filename);
                 startActivityForResult(intent, REQUEST_SAVE);
+            });
+        }
+
+        @JavascriptInterface
+        public void openText(String kind) {
+            runOnUiThread(() -> {
+                pendingKind = "tsv".equals(kind) ? "tsv" : "csv";
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                intent.putExtra(
+                        DocumentsContract.EXTRA_INITIAL_URI,
+                        Uri.parse("content://com.android.externalstorage.documents/document/primary:Download"));
+                try {
+                    startActivityForResult(intent, REQUEST_IMPORT);
+                } catch (ActivityNotFoundException ignored) {
+                    deliverImport(pendingKind, null);
+                }
             });
         }
     }

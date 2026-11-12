@@ -561,6 +561,7 @@ export function GrowthMemo() {
   const [wakeSeconds, setWakeSeconds] = useState<number | null>(null);
   const [wakeDraft, setWakeDraft] = useState<string | null>(null);
   const [wakeSupported, setWakeSupported] = useState(true);
+  const importTextRef = useRef<(kind: "csv" | "tsv", text: string | null) => void>(() => {});
   const csvInputRef = useRef<HTMLInputElement>(null);
   const tsvInputRef = useRef<HTMLInputElement>(null);
   const [focusMode, setFocusMode] = useState<RecordFocus>("open");
@@ -574,6 +575,14 @@ export function GrowthMemo() {
     setWakeSeconds(readWakeSeconds());
     setWakeSupported("wakeLock" in navigator);
     setReady(true);
+  }, []);
+
+  useEffect(() => {
+    const win = window as Window & { __feImport?: (kind: string, text: string | null) => void };
+    win.__feImport = (kind, text) => importTextRef.current(kind === "tsv" ? "tsv" : "csv", text);
+    return () => {
+      delete win.__feImport;
+    };
   }, []);
 
   useEffect(() => {
@@ -953,9 +962,12 @@ export function GrowthMemo() {
     setImportNote("");
   }
 
-  function importTable(kind: "csv" | "tsv", file: File) {
-    void file.text().then((text) => {
-      const parsed = parseGrowthTable(text, kind === "csv" ? "," : "\t");
+  function applyImportedText(kind: "csv" | "tsv", text: string | null) {
+    if (text == null) {
+      setImportNote("ファイルを読み取れませんでした");
+      return;
+    }
+    const parsed = parseGrowthTable(text, kind === "csv" ? "," : "\t");
       if (!parsed.ok) {
         setImportNote(parsed.error);
         return;
@@ -986,7 +998,20 @@ export function GrowthMemo() {
       setClosedNames(null);
       setConfirmClear(false);
       setImportNote(`${parsed.data.names.length}人・${count}件を読み込みました`);
-    });
+  }
+  importTextRef.current = applyImportedText;
+
+  function importTable(kind: "csv" | "tsv", file: File) {
+    void file.text().then((text) => applyImportedText(kind, text));
+  }
+
+  function requestImport(kind: "csv" | "tsv") {
+    const bridge = (window as Window & { AndroidGrowth?: { openText?: (kind: string) => void } }).AndroidGrowth;
+    if (bridge?.openText) {
+      bridge.openText(kind);
+      return;
+    }
+    (kind === "csv" ? csvInputRef : tsvInputRef).current?.click();
   }
 
   const activeRow = editing === null ? draft : (levels[editing] ?? draft);
@@ -1375,14 +1400,14 @@ export function GrowthMemo() {
             </button>
             <button
               type="button"
-              onClick={() => csvInputRef.current?.click()}
+              onClick={() => requestImport("csv")}
               className="h-10 rounded-full border border-border bg-surface px-3 text-sm font-medium text-fg"
             >
               CSV読込
             </button>
             <button
               type="button"
-              onClick={() => tsvInputRef.current?.click()}
+              onClick={() => requestImport("tsv")}
               className="h-10 rounded-full border border-border bg-surface px-3 text-sm font-medium text-fg"
             >
               TSV読込
