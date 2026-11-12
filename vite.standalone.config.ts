@@ -31,6 +31,12 @@ function inlineSingleFile(): Plugin {
           unlinkSync(join(dir, name));
         }
       }
+      const scripts = html.match(/<script>[\s\S]*?<\/script>/g) ?? [];
+      const app = scripts.find((script) => script.includes("createRoot"));
+      if (app) {
+        html = html.replace(app, "");
+        html = html.replace("</body>", () => `${app}\n</body>`);
+      }
       writeFileSync(join(process.cwd(), "public/fe-growth-offline.html"), html);
       unlinkSync(htmlPath);
     },

@@ -8,7 +8,10 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -41,7 +44,7 @@ public class MainActivity extends Activity {
                             200,
                             "OK",
                             headers,
-                            getAssets().open("index.html"));
+                            new ByteArrayInputStream(readAsset("index.html")));
                 } catch (IOException error) {
                     return null;
                 }
@@ -49,5 +52,15 @@ public class MainActivity extends Activity {
         });
         setContentView(webView);
         webView.loadUrl(PAGE);
+    }
+
+    private byte[] readAsset(String name) throws IOException {
+        try (InputStream input = getAssets().open(name)) {
+            ByteArrayOutputStream output = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = input.read(buffer)) >= 0) output.write(buffer, 0, read);
+            return output.toByteArray();
+        }
     }
 }
