@@ -1170,15 +1170,14 @@ export function GrowthMemo() {
         ) : null}
       </header>
 
-      <section className="mt-4" aria-label="キャラクター">
-        <div
-          className={
-            namePinned
-              ? "sticky top-0 z-30 -mx-4 border-b border-border bg-bg px-4 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2"
-              : ""
-          }
-        >
-          <div className="flex items-end justify-between gap-2">
+      <div
+        className={
+          namePinned
+            ? "sticky top-0 z-30 -mx-4 border-b border-border bg-bg px-4 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2"
+            : "mt-4"
+        }
+      >
+        <div className="flex items-end justify-between gap-2">
             <div className="min-w-0 flex-1">
               <div className="flex items-end gap-2">
                 <button
@@ -1217,9 +1216,10 @@ export function GrowthMemo() {
               </div>
             </div>
             <p className="shrink-0 pb-1 text-sm tabular-nums text-muted">{levels.length}回</p>
-          </div>
         </div>
+      </div>
 
+      <section aria-label="キャラクター">
         <div className="mt-3 flex gap-2">
           {typeof window !== "undefined" && "AndroidGrowth" in window ? null : (
             <button
