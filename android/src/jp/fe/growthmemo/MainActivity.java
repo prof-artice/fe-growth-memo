@@ -41,6 +41,22 @@ public class MainActivity extends Activity {
         WebView webView = new WebView(this);
         this.webView = webView;
         webView.setBackgroundColor(0xFF14110E);
+        webView.setOnApplyWindowInsetsListener((view, insets) -> {
+            int top;
+            int bottom;
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets bars = insets.getInsets(android.view.WindowInsets.Type.systemBars());
+                top = bars.top;
+                bottom = bars.bottom;
+            } else {
+                top = insets.getSystemWindowInsetTop();
+                bottom = insets.getSystemWindowInsetBottom();
+            }
+            view.setPadding(0, top, 0, bottom);
+            return android.os.Build.VERSION.SDK_INT >= 30
+                    ? android.view.WindowInsets.CONSUMED
+                    : insets.consumeSystemWindowInsets();
+        });
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);

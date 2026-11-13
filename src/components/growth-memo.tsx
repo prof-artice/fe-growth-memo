@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { ArrowUpDown, GripVertical, Mic, RotateCcw, Search } from "lucide-react";
+import { ArrowUpDown, GripVertical, Mic, Pin, RotateCcw, Search } from "lucide-react";
 import {
   CLASS_RANKS,
   CLASSES,
@@ -47,6 +47,7 @@ import {
 
 const STORAGE_KEY = "fe-kai-growth-v1";
 const FOCUS_KEY = "fe-kai-growth-focus";
+const PIN_KEY = "fe-kai-growth-pin";
 const WAKE_KEY = "fe-kai-wake-seconds";
 
 function readWakeSeconds(): number | null {
@@ -264,10 +265,6 @@ function isIosBrowser() {
   return /iPad|iPhone|iPod/.test(ua) || touchMac;
 }
 
-function isAndroidBrowser() {
-  return /Android/i.test(navigator.userAgent);
-}
-
 function isStandalone() {
   return (
     window.matchMedia("(display-mode: standalone)").matches ||
@@ -287,12 +284,12 @@ function ClassPicker({
   const [rank, setRank] = useState<ClassRank | null>(null);
   const choices = rank ? classesInRank(rank) : [];
   return (
-    <div className="fixed inset-0 z-40 flex items-end justify-center bg-black/60" onClick={onClose}>
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
       <div
         role="dialog"
         aria-modal="true"
         aria-label="兵種"
-        className="flex max-h-[85dvh] w-full max-w-3xl flex-col rounded-t-2xl border border-border bg-bg shadow-xl"
+        className="flex max-h-[85dvh] w-full max-w-3xl flex-col rounded-2xl border border-border bg-bg shadow-xl"
         onClick={(event) => event.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-3 px-4 pt-4">
@@ -543,8 +540,8 @@ export function GrowthMemo() {
   const [voiceNote, setVoiceNote] = useState("");
   const [undo, setUndo] = useState<UndoSnap | null>(null);
   const [iosHint, setIosHint] = useState(false);
-  const [androidHint, setAndroidHint] = useState(false);
   const [installEvent, setInstallEvent] = useState<InstallPrompt | null>(null);
+  const [namePinned, setNamePinned] = useState(false);
   const [openNth, setOpenNth] = useState(1);
   const [nthDraft, setNthDraft] = useState<string | null>(null);
   const [growthCap, setGrowthCap] = useState(2);
@@ -572,6 +569,7 @@ export function GrowthMemo() {
   useEffect(() => {
     setState(loadSave());
     setFocusMode(localStorage.getItem(FOCUS_KEY) === "latest" ? "latest" : "open");
+    setNamePinned(localStorage.getItem(PIN_KEY) === "1");
     setWakeSeconds(readWakeSeconds());
     setWakeSupported("wakeLock" in navigator);
     setReady(true);
@@ -656,7 +654,6 @@ export function GrowthMemo() {
   useEffect(() => {
     const standalone = isStandalone();
     setIosHint(isIosBrowser() && !standalone);
-    setAndroidHint(isAndroidBrowser() && !standalone);
     const onPrompt = (event: Event) => {
       event.preventDefault();
       setInstallEvent(event as InstallPrompt);
@@ -872,19 +869,18 @@ export function GrowthMemo() {
   function toggleConfirmed() {
     const on = !activeRow.confirmed;
     if (editing === null) {
-      const nextDraft = { ...draft, confirmed: on };
-      if (!on || levels.every((row) => row.confirmed)) {
-        setDraft(nextDraft);
+      if (!on) {
+        setDraft((current) => ({ ...current, confirmed: false }));
         return;
       }
+      const saved = { ...draft, confirmed: true };
+      const nextRows = applyConfirmed([...levels, saved], levels.length, true);
+      const marked = levelLabel(afterOf(state), nextRows.length - 1);
       remember(
-        "ここまでを確定しました",
-        {
-          ...state,
-          records: { ...state.records, [state.active]: applyConfirmed(levels, levels.length, true) },
-        },
+        `${marked}を記録して確定しました`,
+        { ...state, records: { ...state.records, [state.active]: nextRows } },
         null,
-        nextDraft,
+        emptyGrowth(),
       );
       return;
     }
@@ -894,6 +890,14 @@ export function GrowthMemo() {
       editing,
       draft,
     );
+  }
+
+  function toggleNamePin() {
+    setNamePinned((on) => {
+      const next = !on;
+      localStorage.setItem(PIN_KEY, next ? "1" : "0");
+      return next;
+    });
   }
 
   function boundedCount(raw: string, fallback: number, max: number) {
@@ -1163,40 +1167,57 @@ export function GrowthMemo() {
           >
             ホーム画面に追加
           </a>
-        ) : androidHint ? (
-          <p className="mt-2 text-xs text-muted">Chromeのメニューから「ホーム画面に追加」すると、アプリのように開けます。</p>
         ) : null}
       </header>
 
       <section className="mt-4" aria-label="キャラクター">
-        <div className="flex items-end justify-between gap-2">
-          <div className="min-w-0 flex-1">
-            <p className="text-xs text-muted">記録中</p>
-            <div className="flex items-end gap-2">
-              <p
-                className={
-                  "font-display font-bold leading-tight text-fg " +
-                  (state.active.length >= 8 ? "shrink-0 text-2xl sm:text-3xl" : "shrink-0 text-3xl sm:text-4xl")
-                }
-                title={state.active.length >= 8 ? state.active : undefined}
-              >
-                {state.active.length >= 8 ? `${state.active.slice(0, 7)}…` : state.active}
-              </p>
-              <button
-                type="button"
-                onClick={() => chooseFocus(focusMode === "open" ? "latest" : "open")}
-                aria-label={
-                  focusMode === "open"
-                    ? "今は先頭未確定。押すと最新入力に切り替えて、その記録を選ぶ"
-                    : "今は最新入力。押すと先頭未確定に切り替えて、その記録を選ぶ"
-                }
-                className="mb-0.5 h-10 shrink-0 rounded-full bg-primary px-3 text-xs font-medium text-primary-fg"
-              >
-                {focusMode === "open" ? "先頭未確定" : "最新入力"}
-              </button>
+        <div
+          className={
+            namePinned
+              ? "sticky top-0 z-30 -mx-4 border-b border-border bg-bg px-4 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2"
+              : ""
+          }
+        >
+          <div className="flex items-end justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-end gap-2">
+                <button
+                  type="button"
+                  onClick={toggleNamePin}
+                  aria-pressed={namePinned}
+                  aria-label={namePinned ? "名前の固定を外す" : "名前を画面上部に固定"}
+                  className={
+                    "mb-0.5 flex size-10 shrink-0 items-center justify-center rounded-full border " +
+                    (namePinned ? "border-gold bg-gold text-gold-fg" : "border-border bg-surface text-muted")
+                  }
+                >
+                  <Pin className="size-4" aria-hidden="true" />
+                </button>
+                <p
+                  className={
+                    "font-display font-bold leading-tight text-fg " +
+                    (state.active.length >= 8 ? "shrink-0 text-2xl sm:text-3xl" : "shrink-0 text-3xl sm:text-4xl")
+                  }
+                  title={state.active.length >= 8 ? state.active : undefined}
+                >
+                  {state.active.length >= 8 ? `${state.active.slice(0, 7)}…` : state.active}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => chooseFocus(focusMode === "open" ? "latest" : "open")}
+                  aria-label={
+                    focusMode === "open"
+                      ? "今は先頭未確定。押すと最新入力に切り替えて、その記録を選ぶ"
+                      : "今は最新入力。押すと先頭未確定に切り替えて、その記録を選ぶ"
+                  }
+                  className="mb-0.5 h-10 shrink-0 rounded-full bg-primary px-3 text-xs font-medium text-primary-fg"
+                >
+                  {focusMode === "open" ? "先頭未確定" : "最新入力"}
+                </button>
+              </div>
             </div>
+            <p className="shrink-0 pb-1 text-sm tabular-nums text-muted">{levels.length}回</p>
           </div>
-          <p className="shrink-0 pb-1 text-sm tabular-nums text-muted">{levels.length}回</p>
         </div>
 
         <div className="mt-3 flex gap-2">
@@ -1298,13 +1319,6 @@ export function GrowthMemo() {
               {activeClass.name}
             </button>
           </div>
-          <p className="mt-1 text-xs text-muted">
-            {draftingFirst
-              ? "最初に上がったあとのレベルです。次からは自動で続きます。"
-              : editing === null
-                ? "押した能力だけ伸びた扱いです。"
-                : "タップで即反映します。"}
-          </p>
         </div>
         <div className="grid grid-cols-2 gap-2">
           {STAT_INPUT_ROWS.flatMap((row) =>
