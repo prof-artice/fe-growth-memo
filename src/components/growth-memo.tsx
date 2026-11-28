@@ -1298,15 +1298,19 @@ export function GrowthMemo() {
     const rows = state.records[state.active] ?? [];
     const through = editing === null ? rows.length - 1 : editing;
     const sheet = raiseInitialsForClass(state.stats[state.active], rows, info, through);
+    // 編集中は、その回の記録兵種も一緒に変更する（成長率表示と予測が追随する）。
+    const nextRows =
+      editing === null ? rows : rows.map((row, index) => (index === editing ? { ...row, className: info.name } : row));
     remember(
       `${info.name}に変更しました`,
       {
         ...state,
         classes: { ...state.classes, [state.active]: info.name },
         stats: { ...state.stats, [state.active]: sheet },
+        ...(editing === null ? {} : { records: { ...state.records, [state.active]: nextRows } }),
       },
       editing,
-      draft,
+      editing === null ? draft : { ...draft, className: info.name },
     );
     setPickingClass(false);
   }
