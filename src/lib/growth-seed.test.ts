@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   SEED_STAT_ORDER,
   advanceSeed,
+  animalBonusRates,
   applyClassChange,
   applySeedAt,
   candidateClassNames,
@@ -295,5 +296,21 @@ describe("applyClassChange", () => {
     );
     // 元の並びは変更しない
     assert.equal(rows[1]?.className, "闘士");
+  });
+});
+
+describe("pegasus classes", () => {
+  it("applies pegasus bonuses for 天翼兵 and 聖天翼兵", () => {
+    // 野生のペガサス 親密度5: 速さ+15, 魔防+10
+    assert.deepEqual(animalBonusRates("天翼兵", { animal: "野生のペガサス", affection: 5 }), {
+      hp: 0, str: 0, mag: 0, spd: 15, skl: 0, def: 0, res: 10, lck: 0, cha: 0,
+    });
+    assert.deepEqual(animalBonusRates("聖天翼兵", { animal: "野生のペガサス", affection: 5 }), {
+      hp: 0, str: 0, mag: 0, spd: 15, skl: 0, def: 0, res: 10, lck: 0, cha: 0,
+    });
+    // 種類が違う動物は補正なし（全能力0）
+    assert.deepEqual(animalBonusRates("天翼兵", { animal: "黒馬", affection: 5 }), {
+      hp: 0, str: 0, mag: 0, spd: 0, skl: 0, def: 0, res: 0, lck: 0, cha: 0,
+    });
   });
 });
