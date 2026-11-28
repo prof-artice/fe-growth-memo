@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   SEED_STAT_ORDER,
   advanceSeed,
+  applyClassChange,
   applySeedAt,
   candidateClassNames,
   classRecommendations,
@@ -263,5 +264,36 @@ describe("recorded mount snapshot", () => {
     const without = predictGrowth("0BADF00D", "カイ", "軽騎兵");
     assert.ok(withMount && without);
     assert.notDeepEqual(withMount, without);
+  });
+});
+
+describe("applyClassChange", () => {
+  it("changes only the edited record when it is confirmed", () => {
+    const rows: Growth[] = [
+      { ...emptyGrowth(), confirmed: true, className: "闘士" },
+      { ...emptyGrowth(), confirmed: true, className: "闘士" },
+      { ...emptyGrowth(), className: "呪い師" },
+    ];
+    const changed = applyClassChange(rows, 1, "剣士");
+    assert.deepEqual(
+      changed.map((row) => row.className),
+      ["闘士", "剣士", "呪い師"],
+    );
+  });
+
+  it("changes the edited record and all later records when it is unconfirmed", () => {
+    const rows: Growth[] = [
+      { ...emptyGrowth(), confirmed: true, className: "闘士" },
+      { ...emptyGrowth(), className: "闘士" },
+      { ...emptyGrowth(), className: "呪い師" },
+      { ...emptyGrowth(), className: "兵士" },
+    ];
+    const changed = applyClassChange(rows, 1, "剣士");
+    assert.deepEqual(
+      changed.map((row) => row.className),
+      ["闘士", "剣士", "剣士", "剣士"],
+    );
+    // 元の並びは変更しない
+    assert.equal(rows[1]?.className, "闘士");
   });
 });

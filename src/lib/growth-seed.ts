@@ -329,6 +329,19 @@ export function nextRecordSeed(rows: Growth[]): string | null {
 }
 
 /**
+ * 編集中の回の兵種変更を記録へ反映する。
+ * 未確定の回ならその回以降すべての記録、確定済みの回ならその回だけを変更する。
+ */
+export function applyClassChange(rows: Growth[], editing: number, className: string): Growth[] {
+  const edited = rows[editing];
+  if (!edited) return rows;
+  return rows.map((row, index) => {
+    const inScope = edited.confirmed ? index === editing : index >= editing;
+    return inScope ? { ...row, className } : row;
+  });
+}
+
+/**
  * 記録は残したまま、index の回の Seed だけを1つスキップする。
  * index の Seed を削除し、それ以降の Seed を1つずつ前へずらす
  * （末尾の回の Seed は消える）。Seed の連鎖はスキップ位置で1つ飛ぶ。

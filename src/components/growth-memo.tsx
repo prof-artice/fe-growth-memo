@@ -45,6 +45,7 @@ import {
   type Unit,
 } from "@/lib/growth";
 import {
+  applyClassChange,
   applySeedAt,
   classRecommendations,
   effectiveGrowthRates,
@@ -1337,14 +1338,7 @@ export function GrowthMemo() {
     const through = editing === null ? rows.length - 1 : editing;
     const sheet = raiseInitialsForClass(state.stats[state.active], rows, info, through);
     // 編集中は記録兵種も変更する。未確定の回ならその回以降すべて、確定済みの回ならその回だけ。
-    const editedRow = editing === null ? undefined : rows[editing];
-    const applyFrom = editedRow && !editedRow.confirmed ? editing : null;
-    const nextRows =
-      editing === null
-        ? rows
-        : rows.map((row, index) =>
-            index === editing || (applyFrom !== null && index > applyFrom) ? { ...row, className: info.name } : row,
-          );
+    const nextRows = editing === null ? rows : applyClassChange(rows, editing, info.name);
     remember(
       `${info.name}に変更しました`,
       {
@@ -1651,10 +1645,10 @@ export function GrowthMemo() {
             <button
               type="button"
               onClick={() => setPickingClass(true)}
-              aria-label={`兵種 ${activeClass.name}`}
+              aria-label={`兵種 ${editing === null ? activeClass.name : focusClassName}`}
               className="mb-0.5 max-w-[46%] shrink-0 rounded-full bg-surface-2 px-3 py-2 text-center text-sm font-bold leading-tight text-fg"
             >
-              {activeClass.name}
+              {editing === null ? activeClass.name : focusClassName}
             </button>
           </div>
           {classAnimal ? (
@@ -2020,6 +2014,9 @@ export function GrowthMemo() {
                             ✓
                           </span>
                         ) : null}
+                        <span className="w-11 shrink-0 text-center text-[10px] leading-tight text-muted">
+                          {row.className ?? "平民"}
+                        </span>
                         <button
                           type="button"
                           onClick={choose}
@@ -2043,13 +2040,16 @@ export function GrowthMemo() {
                       aria-label={`${marked} ${row.confirmed ? "確定済み" : "未確定"} ${grewLabel(row)}`}
                       className={rowClass}
                     >
-                      <span className="flex w-24 shrink-0 items-center justify-center gap-1 text-xs tabular-nums text-muted">
-                        {row.confirmed ? (
-                          <span className="font-bold text-confirm" aria-hidden="true">
-                            ✓
-                          </span>
-                        ) : null}
-                        {marked}
+                      <span className="flex w-24 shrink-0 flex-col items-center justify-center text-xs tabular-nums text-muted">
+                        <span className="flex items-center gap-1">
+                          {row.confirmed ? (
+                            <span className="font-bold text-confirm" aria-hidden="true">
+                              ✓
+                            </span>
+                          ) : null}
+                          {marked}
+                        </span>
+                        <span className="text-[10px] leading-tight">{row.className ?? "平民"}</span>
                       </span>
                       <GrowthDots row={row} predicted={predictGrowth(row.seed, state.active, row.className ?? "平民", { mount: mountOfRow(row), level: levelEnds(afterLevel, index).after })} />
                     </button>
