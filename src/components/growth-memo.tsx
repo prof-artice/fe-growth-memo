@@ -915,7 +915,11 @@ export function GrowthMemo() {
 
   function recordLevel() {
     const seed = draft.seed ?? nextRecordSeed(levels) ?? undefined;
-    const nextRows = [...levels, { ...draft, className: activeClass.name, ...(seed ? { seed } : {}) }];
+    const mountSnapshot = focusMount ? { animal: focusMount.animal, affection: focusMount.affection } : undefined;
+    const rowToSave: Growth = { ...draft, className: activeClass.name, ...(seed ? { seed } : {}) };
+    if (mountSnapshot) rowToSave.mount = mountSnapshot;
+    else delete rowToSave.mount;
+    const nextRows = [...levels, rowToSave];
     const marked = levelLabel(afterOf(state), nextRows.length - 1);
     remember(
       `${marked}を記録しました`,
@@ -1048,7 +1052,15 @@ export function GrowthMemo() {
         return;
       }
       const seed = draft.seed ?? nextRecordSeed(levels) ?? undefined;
-      const saved = { ...draft, confirmed: true, className: activeClass.name, ...(seed ? { seed } : {}) };
+      const mountSnapshot = focusMount ? { animal: focusMount.animal, affection: focusMount.affection } : undefined;
+      const saved: Growth = {
+        ...draft,
+        confirmed: true,
+        className: activeClass.name,
+        ...(seed ? { seed } : {}),
+      };
+      if (mountSnapshot) saved.mount = mountSnapshot;
+      else delete saved.mount;
       const nextRows = applyConfirmed([...levels, saved], levels.length, true);
       const marked = levelLabel(afterOf(state), nextRows.length - 1);
       remember(
@@ -1215,7 +1227,13 @@ export function GrowthMemo() {
   // 入力中の回の兵種：編集中はその回に記録した兵種（未設定・既存データは平民）、新規は今の兵種。
   const focusClassName = editing === null ? activeClass.name : (levels[editing]?.className ?? "平民");
   const focusMount = mountFor(focusClassName);
-  const focusOptions = { mount: focusMount, level: focusLevel.after };
+  // その回の動物：記録に保存された動物を優先し、無ければキャラの現在の動物を使う。
+  const mountOfRow = (row: Growth): MountSelection | null => {
+    if (row.mount && animalByName(row.mount.animal)) return row.mount;
+    return mountFor(row.className ?? "平民");
+  };
+  const focusRow = editing === null ? undefined : levels[editing];
+  const focusOptions = { mount: focusRow ? mountOfRow(focusRow) : focusMount, level: focusLevel.after };
   const predicted = predictGrowth(focusSeed, state.active, focusClassName, focusOptions);
   const focusRates = effectiveGrowthRates(state.active, focusClassName, focusOptions);
   const focusSeedValue = parseSeed(focusSeed);
@@ -1231,7 +1249,27 @@ export function GrowthMemo() {
     const mounts = { ...state.mounts };
     if (next) mounts[state.active] = next;
     else delete mounts[state.active];
-    remember(next ? "騎乗動物を変更しました" : "騎乗動物を外しました", { ...state, mounts }, editing, draft);
+    let records = state.records;
+    let nextDraft = draft;
+    if (editing !== null) {
+      // 編集中は、その回に保存される動物も一緒に更新する（記録兵種に合う動物だけ）。
+      const rows = (state.records[state.active] ?? []).map((row, index) => {
+        if (index !== editing) return row;
+        const updated = { ...row };
+        const info = CLASS_ANIMAL[row.className ?? "平民"];
+        const animal = next ? animalByName(next.animal) : undefined;
+        if (next && info && animal && animal.type === info.type) {
+          updated.mount = { animal: next.animal, affection: next.affection };
+        } else {
+          delete updated.mount;
+        }
+        return updated;
+      });
+      records = { ...state.records, [state.active]: rows };
+      const updatedRow = rows[editing];
+      if (updatedRow) nextDraft = { ...updatedRow };
+    }
+    remember(next ? "騎乗動物を変更しました" : "騎乗動物を外しました", { ...state, mounts, records }, editing, nextDraft);
     setPickingAnimal(false);
   }
 
@@ -1298,15 +1336,25 @@ export function GrowthMemo() {
     const rows = state.records[state.active] ?? [];
     const through = editing === null ? rows.length - 1 : editing;
     const sheet = raiseInitialsForClass(state.stats[state.active], rows, info, through);
+    // 編集中は記録兵種も変更する。未確定の回ならその回以降すべて、確定済みの回ならその回だけ。
+    const editedRow = editing === null ? undefined : rows[editing];
+    const applyFrom = editedRow && !editedRow.confirmed ? editing : null;
+    const nextRows =
+      editing === null
+        ? rows
+        : rows.map((row, index) =>
+            index === editing || (applyFrom !== null && index > applyFrom) ? { ...row, className: info.name } : row,
+          );
     remember(
       `${info.name}に変更しました`,
       {
         ...state,
         classes: { ...state.classes, [state.active]: info.name },
         stats: { ...state.stats, [state.active]: sheet },
+        ...(editing === null ? {} : { records: { ...state.records, [state.active]: nextRows } }),
       },
       editing,
-      draft,
+      editing === null ? draft : { ...draft, className: info.name },
     );
     setPickingClass(false);
   }
@@ -1979,7 +2027,7 @@ export function GrowthMemo() {
                           aria-label={`${marked} ${row.confirmed ? "確定済み" : "未確定"} ${grewLabel(row)}`}
                           className="flex min-h-11 flex-1 items-center"
                         >
-                          <GrowthDots row={row} predicted={predictGrowth(row.seed, state.active, row.className ?? "平民", { mount: mountFor(row.className ?? "平民"), level: levelEnds(afterLevel, index).after })} />
+                          <GrowthDots row={row} predicted={predictGrowth(row.seed, state.active, row.className ?? "平民", { mount: mountOfRow(row), level: levelEnds(afterLevel, index).after })} />
                         </button>
                       </div>
                     </li>
@@ -2003,7 +2051,7 @@ export function GrowthMemo() {
                         ) : null}
                         {marked}
                       </span>
-                      <GrowthDots row={row} predicted={predictGrowth(row.seed, state.active, row.className ?? "平民", { mount: mountFor(row.className ?? "平民"), level: levelEnds(afterLevel, index).after })} />
+                      <GrowthDots row={row} predicted={predictGrowth(row.seed, state.active, row.className ?? "平民", { mount: mountOfRow(row), level: levelEnds(afterLevel, index).after })} />
                     </button>
                   </li>
                 );
