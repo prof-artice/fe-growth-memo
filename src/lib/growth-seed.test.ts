@@ -247,3 +247,21 @@ describe("recorded class name", () => {
     assert.notDeepEqual(withClass, legacy);
   });
 });
+
+describe("recorded mount snapshot", () => {
+  it("keeps a valid mount through sanitizeGrowth and clamps affection", () => {
+    const kept = sanitizeGrowth({ ...emptyGrowth(), mount: { animal: "黒馬", affection: 7 } });
+    assert.deepEqual(kept?.mount, { animal: "黒馬", affection: 5 });
+    const dropped = sanitizeGrowth({ ...emptyGrowth(), mount: { animal: "黒馬", affection: "5" } });
+    assert.equal(dropped?.mount, undefined);
+    const legacy = sanitizeGrowth({ ...emptyGrowth() });
+    assert.equal(legacy?.mount, undefined);
+  });
+
+  it("predicts with the recorded mount snapshot", () => {
+    const withMount = predictGrowth("0BADF00D", "カイ", "軽騎兵", { mount: { animal: "黒馬", affection: 5 } });
+    const without = predictGrowth("0BADF00D", "カイ", "軽騎兵");
+    assert.ok(withMount && without);
+    assert.notDeepEqual(withMount, without);
+  });
+});

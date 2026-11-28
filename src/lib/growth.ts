@@ -150,7 +150,12 @@ export function applyConfirmed(levels: Growth[], index: number, on: boolean): Gr
 
 export type StatId = (typeof STATS)[number]["id"];
 
-export type Growth = Record<StatId, boolean> & { confirmed: boolean; seed?: string; className?: string };
+export type Growth = Record<StatId, boolean> & {
+  confirmed: boolean;
+  seed?: string;
+  className?: string;
+  mount?: { animal: string; affection: number };
+};
 
 export type Unit = {
   name: string;
@@ -254,6 +259,22 @@ export function sanitizeGrowth(value: unknown): Growth | null {
   // その回に記録した兵種名。未設定・既存データは呼び出し側で平民扱いにする。
   if (typeof row.className === "string" && row.className.trim().length > 0 && row.className.trim().length <= 32) {
     growth.className = row.className.trim();
+  }
+  // その回の騎乗動物（名前と親密度）。形だけを検証し、実在チェックは利用側で行う。
+  if (typeof row.mount === "object" && row.mount !== null) {
+    const mount = row.mount as { animal?: unknown; affection?: unknown };
+    if (
+      typeof mount.animal === "string" &&
+      mount.animal.trim().length > 0 &&
+      mount.animal.trim().length <= 32 &&
+      typeof mount.affection === "number" &&
+      Number.isFinite(mount.affection)
+    ) {
+      growth.mount = {
+        animal: mount.animal.trim(),
+        affection: Math.min(5, Math.max(0, Math.round(mount.affection))),
+      };
+    }
   }
   return growth;
 }
