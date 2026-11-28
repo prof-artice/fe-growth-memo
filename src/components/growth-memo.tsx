@@ -47,12 +47,14 @@ import {
 import {
   applySeedAt,
   classRecommendations,
+  effectiveGrowthRates,
   formatSeed,
   grownStatCount,
   nextRecordSeed,
   parseSeed,
   predictGrowth,
   rechainedAfterSkip,
+  skipSeedAt,
   stepSeed,
   type ClassRecommendation,
   type MountSelection,
@@ -913,7 +915,7 @@ export function GrowthMemo() {
 
   function recordLevel() {
     const seed = draft.seed ?? nextRecordSeed(levels) ?? undefined;
-    const nextRows = [...levels, { ...draft, ...(seed ? { seed } : {}) }];
+    const nextRows = [...levels, { ...draft, className: activeClass.name, ...(seed ? { seed } : {}) }];
     const marked = levelLabel(afterOf(state), nextRows.length - 1);
     remember(
       `${marked}を記録しました`,
@@ -1046,7 +1048,7 @@ export function GrowthMemo() {
         return;
       }
       const seed = draft.seed ?? nextRecordSeed(levels) ?? undefined;
-      const saved = { ...draft, confirmed: true, ...(seed ? { seed } : {}) };
+      const saved = { ...draft, confirmed: true, className: activeClass.name, ...(seed ? { seed } : {}) };
       const nextRows = applyConfirmed([...levels, saved], levels.length, true);
       const marked = levelLabel(afterOf(state), nextRows.length - 1);
       remember(
@@ -1209,16 +1211,20 @@ export function GrowthMemo() {
     const animal = animalByName(activeMount.animal);
     return animal && animal.type === info.type ? activeMount : null;
   };
-  const focusMount = mountFor(activeClass.name);
+  const activeClassMount = mountFor(activeClass.name);
+  // 入力中の回の兵種：編集中はその回に記録した兵種（未設定・既存データは平民）、新規は今の兵種。
+  const focusClassName = editing === null ? activeClass.name : (levels[editing]?.className ?? "平民");
+  const focusMount = mountFor(focusClassName);
   const focusOptions = { mount: focusMount, level: focusLevel.after };
-  const predicted = predictGrowth(focusSeed, state.active, activeClass.name, focusOptions);
+  const predicted = predictGrowth(focusSeed, state.active, focusClassName, focusOptions);
+  const focusRates = effectiveGrowthRates(state.active, focusClassName, focusOptions);
   const focusSeedValue = parseSeed(focusSeed);
   const nextSeedText = focusSeedValue === null ? undefined : formatSeed(stepSeed(focusSeedValue));
-  const currentRecs = classRecommendations(focusSeed, state.active, activeClass.name, focusLevel.after, focusMount);
-  const nextRecs = classRecommendations(nextSeedText, state.active, activeClass.name, focusLevel.after + 1, focusMount);
+  const currentRecs = classRecommendations(focusSeed, state.active, activeClass.name, focusLevel.after, activeClassMount);
+  const nextRecs = classRecommendations(nextSeedText, state.active, activeClass.name, focusLevel.after + 1, activeClassMount);
   const currentCount = grownStatCount(predicted);
   const nextCount = grownStatCount(
-    predictGrowth(nextSeedText, state.active, activeClass.name, { mount: focusMount, level: focusLevel.after + 1 }),
+    predictGrowth(nextSeedText, state.active, activeClass.name, { mount: activeClassMount, level: focusLevel.after + 1 }),
   );
 
   function setMount(next: MountSelection | null) {
@@ -1249,6 +1255,22 @@ export function GrowthMemo() {
       nextRows[editing] ?? draft,
     );
     setSeedPadOpen(false);
+  }
+
+  function skipSeed() {
+    if (editing === null) {
+      if (focusSeedValue === null) return;
+      setDraft((current) => ({ ...current, seed: formatSeed(stepSeed(focusSeedValue)) }));
+      return;
+    }
+    if (!levels[editing]?.seed) return;
+    const nextRows = skipSeedAt(levels, editing);
+    remember(
+      `${editing + 1}回目のSeedを1つスキップしました`,
+      { ...state, records: { ...state.records, [state.active]: nextRows } },
+      editing,
+      nextRows[editing] ?? draft,
+    );
   }
 
   function shownStat(id: StatId): number | null {
@@ -1297,6 +1319,7 @@ export function GrowthMemo() {
       >
         <span className={"text-center text-sm font-bold leading-tight " + (expected && !on ? "text-predict" : "")}>
           {stat.label}
+          {focusRates ? <span className="text-xs">({focusRates[stat.id]}%)</span> : null}
           {expected ? (
             <span className="ml-1 inline-block size-1.5 rounded-full bg-predict align-middle" aria-hidden="true" />
           ) : null}
@@ -1717,6 +1740,17 @@ export function GrowthMemo() {
           <p className="mt-1 text-xs text-muted">
             Seedを入力すると、その回から自動で進みます。修正すると、それ以降の回のSeedを再計算します。
           </p>
+          <button
+            type="button"
+            onClick={skipSeed}
+            disabled={focusSeedValue === null}
+            className="mt-2 h-11 w-full rounded-xl border border-border bg-surface-2 text-sm font-bold text-fg disabled:cursor-not-allowed disabled:text-muted"
+          >
+            1レベルスキップ
+          </button>
+          <p className="mt-1 text-xs text-muted">
+            記録は残したまま、この回のSeedを飛ばして以降のSeedを1つずつ前へずらします。
+          </p>
         </div>
         {editing !== null ? (
           <p className="mt-2 text-xs text-muted">
@@ -1914,7 +1948,7 @@ export function GrowthMemo() {
                           aria-label={`${marked} ${row.confirmed ? "確定済み" : "未確定"} ${grewLabel(row)}`}
                           className="flex min-h-11 flex-1 items-center"
                         >
-                          <GrowthDots row={row} predicted={predictGrowth(row.seed, state.active, activeClass.name, { mount: focusMount, level: levelEnds(afterLevel, index).after })} />
+                          <GrowthDots row={row} predicted={predictGrowth(row.seed, state.active, row.className ?? "平民", { mount: mountFor(row.className ?? "平民"), level: levelEnds(afterLevel, index).after })} />
                         </button>
                       </div>
                     </li>
@@ -1938,7 +1972,7 @@ export function GrowthMemo() {
                         ) : null}
                         {marked}
                       </span>
-                      <GrowthDots row={row} predicted={predictGrowth(row.seed, state.active, activeClass.name, { mount: focusMount, level: levelEnds(afterLevel, index).after })} />
+                      <GrowthDots row={row} predicted={predictGrowth(row.seed, state.active, row.className ?? "平民", { mount: mountFor(row.className ?? "平民"), level: levelEnds(afterLevel, index).after })} />
                     </button>
                   </li>
                 );
