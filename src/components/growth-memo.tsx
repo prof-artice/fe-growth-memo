@@ -1273,6 +1273,20 @@ export function GrowthMemo() {
     );
   }
 
+  function goLevel(delta: number) {
+    const target = focusIndex + delta;
+    if (target < 0 || target > levels.length) return;
+    if (target === levels.length) {
+      setEditing(null);
+      setDraft(emptyGrowth());
+      return;
+    }
+    const row = levels[target];
+    if (!row) return;
+    setEditing(target);
+    setDraft({ ...row });
+  }
+
   function shownStat(id: StatId): number | null {
     const personal = statBefore(state.stats[state.active]?.[id], levels, focusIndex, id);
     if (personal === null) return null;
@@ -1550,6 +1564,7 @@ export function GrowthMemo() {
         <div className="mb-3">
           <p className="text-xs text-muted">
             {editing === null ? `${nextIndex}回目` : `${editing + 1}回目を修正`}
+            {draftingFirst ? null : "（レベルをタップで前後へ移動）"}
           </p>
           <div className="flex items-end justify-between gap-2">
             <div className="min-w-0">
@@ -1563,9 +1578,25 @@ export function GrowthMemo() {
                 />
               ) : (
                 <p className="font-display text-3xl font-bold tabular-nums leading-tight text-fg">
-                  {focusLevel.before}
+                  <button
+                    type="button"
+                    onClick={() => goLevel(-1)}
+                    disabled={focusIndex <= 0}
+                    aria-label="前のレベルへ"
+                    className="disabled:text-muted/40"
+                  >
+                    {focusLevel.before}
+                  </button>
                   <span className="px-1 text-muted">→</span>
-                  {focusLevel.after}
+                  <button
+                    type="button"
+                    onClick={() => goLevel(1)}
+                    disabled={editing === null}
+                    aria-label="次のレベルへ"
+                    className="disabled:text-muted/40"
+                  >
+                    {focusLevel.after}
+                  </button>
                 </p>
               )}
             </div>
@@ -1585,9 +1616,9 @@ export function GrowthMemo() {
                 onClick={() => setPickingAnimal(true)}
                 className="rounded-full bg-surface-2 px-3 py-2 text-sm font-bold text-fg"
               >
-                {focusMount ? `騎乗：${activeMount?.animal}` : `騎乗動物（${ANIMAL_TYPE_LABEL[classAnimal.type]}）`}
+                {activeClassMount ? `騎乗：${activeMount?.animal}` : `騎乗動物（${ANIMAL_TYPE_LABEL[classAnimal.type]}）`}
               </button>
-              {focusMount && activeMount ? (
+              {activeClassMount && activeMount ? (
                 <span className="flex items-center gap-1">
                   <span className="text-xs text-muted">親密度</span>
                   {[0, 1, 2, 3, 4, 5].map((value) => (
@@ -1606,7 +1637,7 @@ export function GrowthMemo() {
                   ))}
                 </span>
               ) : activeMount ? (
-                <span className="text-xs text-muted">今の動物はこの兵種に乗れません</span>
+                <span className="text-xs text-muted">今の動物はこの兵種では乗れません</span>
               ) : null}
               {classAnimal.multiplier > 1 ? <span className="text-xs text-muted">動物補正×{classAnimal.multiplier}</span> : null}
             </div>
@@ -2144,7 +2175,7 @@ export function GrowthMemo() {
       {pickingAnimal && classAnimal ? (
         <MountPicker
           type={classAnimal.type}
-          current={focusMount ? (activeMount?.animal ?? null) : null}
+          current={activeClassMount ? (activeMount?.animal ?? null) : null}
           onPick={(name) =>
             setMount(name ? { animal: name, affection: activeMount?.animal === name ? activeMount.affection : 5 } : null)
           }
