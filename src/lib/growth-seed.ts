@@ -329,6 +329,24 @@ export function nextRecordSeed(rows: Growth[]): string | null {
 }
 
 /**
+ * 記録は残したまま、index の回の Seed だけを1つスキップする。
+ * index の Seed を削除し、それ以降の Seed を1つずつ前へずらす
+ * （末尾の回の Seed は消える）。Seed の連鎖はスキップ位置で1つ飛ぶ。
+ */
+export function skipSeedAt(rows: Growth[], index: number): Growth[] {
+  if (index < 0 || index >= rows.length) return rows;
+  const next = rows.map((row) => ({ ...row }));
+  for (let i = index; i < next.length; i++) {
+    const row = next[i];
+    if (!row) break;
+    const following = next[i + 1]?.seed;
+    if (following) row.seed = following;
+    else delete row.seed;
+  }
+  return next;
+}
+
+/**
  * スキップ（index の記録を削除）した後の並びに合わせ、Seed を1つ前倒しする。
  * 削除位置より後ろの Seed は、削除した回の分だけ前にずらして再計算する。
  * 削除した回・その前の回どちらにも Seed が無い場合は何もしない。

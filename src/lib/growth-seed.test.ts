@@ -14,9 +14,10 @@ import {
   predictGrowth,
   rechainedAfterSkip,
   rollLevelUp,
+  skipSeedAt,
   stepSeed,
 } from "./growth-seed.ts";
-import { emptyGrowth, type Growth } from "./growth.ts";
+import { emptyGrowth, sanitizeGrowth, type Growth } from "./growth.ts";
 
 function mask(gains: number[]): string {
   return gains.map((gain) => (gain > 0 ? "1" : "0")).join("");
@@ -206,5 +207,43 @@ describe("class recommendations", () => {
     );
     assert.ok(recs.every((rec) => rec.count === 6));
     assert.deepEqual(classRecommendations("00000001", "カイ", "平民", 10, null), []);
+  });
+});
+
+describe("skipSeedAt", () => {
+  it("removes one seed and shifts the following seeds forward", () => {
+    const rows: Growth[] = [
+      { ...emptyGrowth(), seed: "00000000" },
+      { ...emptyGrowth(), seed: formatSeed(stepSeed(0)) },
+      { ...emptyGrowth(), seed: formatSeed(advanceSeed(0, 2)) },
+    ];
+    const skipped = skipSeedAt(rows, 0);
+    assert.equal(skipped[0]?.seed, formatSeed(stepSeed(0)));
+    assert.equal(skipped[1]?.seed, formatSeed(advanceSeed(0, 2)));
+    assert.equal(skipped[2]?.seed, undefined);
+    const skippedMiddle = skipSeedAt(rows, 1);
+    assert.equal(skippedMiddle[0]?.seed, "00000000");
+    assert.equal(skippedMiddle[1]?.seed, formatSeed(advanceSeed(0, 2)));
+    assert.equal(skippedMiddle[2]?.seed, undefined);
+    // 元の並びは変更しない
+    assert.equal(rows[0]?.seed, "00000000");
+  });
+});
+
+describe("recorded class name", () => {
+  it("keeps className through sanitizeGrowth and drops invalid values", () => {
+    const kept = sanitizeGrowth({ ...emptyGrowth(), className: "戦車兵" });
+    assert.equal(kept?.className, "戦車兵");
+    const dropped = sanitizeGrowth({ ...emptyGrowth(), className: "" });
+    assert.equal(dropped?.className, undefined);
+    const legacy = sanitizeGrowth({ ...emptyGrowth() });
+    assert.equal(legacy?.className, undefined);
+  });
+
+  it("predicts with the recorded class, falling back to 平民 when unset", () => {
+    const withClass = predictGrowth("12345678", "ムウ", "戦車兵", { level: 45 });
+    const legacy = predictGrowth("12345678", "ムウ", "平民");
+    assert.ok(withClass && legacy);
+    assert.notDeepEqual(withClass, legacy);
   });
 });

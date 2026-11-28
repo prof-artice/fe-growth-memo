@@ -150,7 +150,7 @@ export function applyConfirmed(levels: Growth[], index: number, on: boolean): Gr
 
 export type StatId = (typeof STATS)[number]["id"];
 
-export type Growth = Record<StatId, boolean> & { confirmed: boolean; seed?: string };
+export type Growth = Record<StatId, boolean> & { confirmed: boolean; seed?: string; className?: string };
 
 export type Unit = {
   name: string;
@@ -250,6 +250,10 @@ export function sanitizeGrowth(value: unknown): Growth | null {
   // Growth seed: 16進8桁の文字列だけを残し、大文字・ゼロ埋めにそろえる。
   if (typeof row.seed === "string" && /^[0-9A-Fa-f]{8}$/.test(row.seed.trim())) {
     growth.seed = row.seed.trim().toUpperCase();
+  }
+  // その回に記録した兵種名。未設定・既存データは呼び出し側で平民扱いにする。
+  if (typeof row.className === "string" && row.className.trim().length > 0 && row.className.trim().length <= 32) {
+    growth.className = row.className.trim();
   }
   return growth;
 }
