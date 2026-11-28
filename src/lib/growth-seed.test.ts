@@ -1,8 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  SEED_STAT_ORDER,
   advanceSeed,
   applySeedAt,
+  candidateClassNames,
+  classRecommendations,
   effectiveGrowthRates,
   formatSeed,
   guaranteedStatCount,
@@ -144,5 +147,64 @@ describe("seed chaining on records", () => {
     assert.notEqual(predicted, null);
     assert.equal(predictGrowth(undefined, "カイ", "平民"), null);
     assert.equal(predictGrowth(formatSeed(0), "アウロラ", "平民"), null);
+  });
+});
+
+describe("skill and animal bonuses (solver master data)", () => {
+  const inOrder = (unit: string, cls: string, options?: Parameters<typeof effectiveGrowthRates>[2]) => {
+    const rates = effectiveGrowthRates(unit, cls, options);
+    assert.ok(rates);
+    return SEED_STAT_ORDER.map((id) => rates[id]);
+  };
+
+  it("applies the charioteer's path by level for 戦車兵", () => {
+    assert.deepEqual(inOrder("ムウ", "戦車兵"), [60, 55, 20, 65, 45, 35, 50, 30, 50]);
+    assert.deepEqual(inOrder("ムウ", "戦車兵", { level: 34 }), [60, 55, 20, 65, 45, 35, 50, 30, 50]);
+    assert.deepEqual(inOrder("ムウ", "戦車兵", { level: 35 }), [70, 60, 25, 70, 50, 35, 60, 30, 55]);
+    assert.deepEqual(inOrder("ムウ", "戦車兵", { level: 45 }), [70, 70, 25, 75, 50, 40, 70, 35, 60]);
+  });
+
+  it("applies the elephant rider's path at level 45 for 戦象兵", () => {
+    assert.deepEqual(inOrder("ムウ", "戦象兵"), [70, 60, 20, 70, 40, 35, 55, 25, 50]);
+    assert.deepEqual(inOrder("ムウ", "戦象兵", { level: 45 }), [80, 70, 20, 80, 40, 35, 65, 35, 50]);
+  });
+
+  it("doubles the animal bonus for 戦車兵 and ignores mismatched animals", () => {
+    // 黒馬の親密度5は HP+5 力+5 技+5 速さ+10。戦車兵は係数2倍。
+    assert.deepEqual(inOrder("カイ", "戦車兵", { mount: { animal: "黒馬", affection: 5 } }), [
+      65, 60, 35, 70, 60, 45, 45, 35, 50,
+    ]);
+    assert.deepEqual(
+      inOrder("カイ", "戦車兵", { mount: { animal: "サラミス戦象", affection: 5 } }),
+      inOrder("カイ", "戦車兵"),
+    );
+    assert.deepEqual(
+      inOrder("カイ", "平民", { mount: { animal: "黒馬", affection: 5 } }),
+      inOrder("カイ", "平民"),
+    );
+  });
+});
+
+describe("class recommendations", () => {
+  it("limits candidates by level band", () => {
+    assert.deepEqual(candidateClassNames(5), ["平民"]);
+    assert.equal(candidateClassNames(6).length, 6);
+    assert.equal(candidateClassNames(20).length, 6);
+    assert.equal(candidateClassNames(21).length, 18);
+    assert.equal(candidateClassNames(34).length, 18);
+    assert.equal(candidateClassNames(35).length, 35);
+    assert.equal(candidateClassNames(45).length, 35);
+    assert.equal(candidateClassNames(46).length, 51);
+    assert.ok(!candidateClassNames(46).includes("ザ・ブレイド"));
+  });
+
+  it("recommends only classes that grow more stats than the current one", () => {
+    const recs = classRecommendations("12345678", "カイ", "平民", 10, null);
+    assert.deepEqual(
+      recs.map((rec) => rec.className),
+      ["猟兵", "飛駝兵", "呪い師"],
+    );
+    assert.ok(recs.every((rec) => rec.count === 6));
+    assert.deepEqual(classRecommendations("00000001", "カイ", "平民", 10, null), []);
   });
 });
