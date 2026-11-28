@@ -10,7 +10,8 @@
  * - 保証数 K は第3部より前の規則で固定する（原則2、保証なしユニットは0）。
  */
 import type { Growth, StatId } from "./growth.ts";
-import { CLASS_GROWTH, UNIT_GROWTH, type GrowthRates } from "./growth-rates.ts";
+import { CLASS_GROWTH, CLASS_TIER, UNIT_GROWTH, type GrowthRates } from "./growth-rates.ts";
+import { CLASS_ANIMAL, animalByName } from "./growth-animals.ts";
 
 /** RNG の内部順（0:HP 1:力 2:魔力 3:技 4:速さ 5:幸運 6:守備 7:魔防 8:魅力）。 */
 export const SEED_STAT_ORDER: StatId[] = [
@@ -142,14 +143,71 @@ export function rollLevelUp(
   return { gains, nextSeed };
 }
 
-/** 実効成長率（個人＋兵種、下限0）。個人データが無いユニットは null。 */
-export function effectiveGrowthRates(unitName: string, className: string): GrowthRates | null {
+/** 騎乗動物の選択（動物名と親密度0～5）。 */
+export type MountSelection = { animal: string; affection: number };
+
+/** 予測の追加条件。level はその記録の到達レベル（スキル補正の判定に使う）。 */
+export type PredictOptions = { mount?: MountSelection | null; level?: number };
+
+const ZERO_RATES: GrowthRates = {
+  hp: 0,
+  str: 0,
+  mag: 0,
+  spd: 0,
+  skl: 0,
+  def: 0,
+  res: 0,
+  lck: 0,
+  cha: 0,
+};
+
+/**
+ * 兵種スキルの成長率補正（EffectiveGrowthRates.cs の GrowthSkillBonus）。
+ * 戦車兵の道はレベル35/45、戦象兵の道はレベル45で段階が上がる。
+ */
+export function skillBonusRates(className: string, level: number | undefined): GrowthRates {
+  if (level === undefined) return ZERO_RATES;
+  if (className === "戦車兵") {
+    if (level >= 45)
+      return { hp: 10, str: 15, mag: 5, spd: 5, skl: 10, def: 20, res: 5, lck: 5, cha: 10 };
+    if (level >= 35) return { hp: 10, str: 5, mag: 5, spd: 5, skl: 5, def: 10, res: 0, lck: 0, cha: 5 };
+    return ZERO_RATES;
+  }
+  if (className === "戦象兵" && level >= 45)
+    return { hp: 10, str: 10, mag: 0, spd: 0, skl: 10, def: 10, res: 10, lck: 0, cha: 0 };
+  return ZERO_RATES;
+}
+
+/** その兵種・レベル・動物選択での動物補正（種類が合わない場合はゼロ）。 */
+export function animalBonusRates(className: string, mount: MountSelection | null | undefined): GrowthRates {
+  const classAnimal = CLASS_ANIMAL[className];
+  if (!classAnimal || !mount) return ZERO_RATES;
+  const animal = animalByName(mount.animal);
+  if (!animal || animal.type !== classAnimal.type) return ZERO_RATES;
+  const affection = Math.min(5, Math.max(0, Math.floor(mount.affection)));
+  const bond = animal.bonds[affection] ?? ZERO_RATES;
+  const result = {} as GrowthRates;
+  for (const id of SEED_STAT_ORDER) result[id] = (bond[id] ?? 0) * classAnimal.multiplier;
+  return result;
+}
+
+/**
+ * 実効成長率（個人＋兵種＋動物×係数＋スキル補正、下限0）。
+ * 個人データが無いユニットは null。
+ */
+export function effectiveGrowthRates(
+  unitName: string,
+  className: string,
+  options?: PredictOptions,
+): GrowthRates | null {
   const unit = UNIT_GROWTH[unitName];
   if (!unit) return null;
   const classRates = CLASS_GROWTH[className] ?? CLASS_GROWTH["平民"];
+  const animal = animalBonusRates(className, options?.mount);
+  const skill = skillBonusRates(className, options?.level);
   const result = {} as GrowthRates;
   for (const id of SEED_STAT_ORDER) {
-    result[id] = Math.max(0, unit.rates[id] + (classRates?.[id] ?? 0));
+    result[id] = Math.max(0, unit.rates[id] + (classRates?.[id] ?? 0) + animal[id] + skill[id]);
   }
   return result;
 }
@@ -169,10 +227,11 @@ export function predictGrowth(
   seedText: string | undefined,
   unitName: string,
   className: string,
+  options?: PredictOptions,
 ): Record<StatId, boolean> | null {
   const seed = parseSeed(seedText);
   if (seed === null) return null;
-  const rates = effectiveGrowthRates(unitName, className);
+  const rates = effectiveGrowthRates(unitName, className, options);
   const target = guaranteedStatCount(unitName);
   if (!rates || target === null) return null;
   const ratesInOrder = SEED_STAT_ORDER.map((id) => rates[id]);
@@ -182,6 +241,62 @@ export function predictGrowth(
     result[id] = (gains[i] ?? 0) > 0;
   });
   return result;
+}
+
+/** 予測で上がる能力の数。 */
+export function grownStatCount(predicted: Record<StatId, boolean> | null): number {
+  if (!predicted) return 0;
+  return SEED_STAT_ORDER.reduce((count, id) => count + (predicted[id] ? 1 : 0), 0);
+}
+
+/**
+ * レベルに応じた転職候補の兵種名。
+ * Lv1～5は平民のみ、Lv6～20は初級、Lv21～34は初級＋中級、
+ * Lv35～45は初級＋中級＋上級、Lv46～は最上級まで。神将級は候補にしない。
+ */
+export function candidateClassNames(level: number): string[] {
+  if (level <= 5) return ["平民"];
+  const tiers =
+    level <= 20
+      ? ["初級"]
+      : level <= 34
+        ? ["初級", "中級"]
+        : level <= 45
+          ? ["初級", "中級", "上級"]
+          : ["初級", "中級", "上級", "最上級"];
+  return Object.keys(CLASS_GROWTH).filter((name) => tiers.includes(CLASS_TIER[name] ?? ""));
+}
+
+export type ClassRecommendation = {
+  className: string;
+  grown: Record<StatId, boolean>;
+  count: number;
+};
+
+/**
+ * その Seed・レベルで、今の兵種より上がる能力が多い兵種の一覧。
+ * 候補はレベル帯で絞り、上がる数が多い順に返す。
+ */
+export function classRecommendations(
+  seedText: string | undefined,
+  unitName: string,
+  currentClassName: string,
+  level: number,
+  mount?: MountSelection | null,
+): ClassRecommendation[] {
+  const options: PredictOptions = { mount, level };
+  const current = predictGrowth(seedText, unitName, currentClassName, options);
+  if (!current) return [];
+  const currentCount = grownStatCount(current);
+  const results: ClassRecommendation[] = [];
+  for (const className of candidateClassNames(level)) {
+    if (className === currentClassName) continue;
+    const grown = predictGrowth(seedText, unitName, className, options);
+    if (!grown) continue;
+    const count = grownStatCount(grown);
+    if (count > currentCount) results.push({ className, grown, count });
+  }
+  return results.sort((a, b) => b.count - a.count);
 }
 
 /**

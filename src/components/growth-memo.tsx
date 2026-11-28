@@ -44,7 +44,20 @@ import {
   type StatId,
   type Unit,
 } from "@/lib/growth";
-import { applySeedAt, nextRecordSeed, predictGrowth, rechainedAfterSkip } from "@/lib/growth-seed";
+import {
+  applySeedAt,
+  classRecommendations,
+  formatSeed,
+  grownStatCount,
+  nextRecordSeed,
+  parseSeed,
+  predictGrowth,
+  rechainedAfterSkip,
+  stepSeed,
+  type ClassRecommendation,
+  type MountSelection,
+} from "@/lib/growth-seed";
+import { ANIMAL_TYPE_LABEL, CLASS_ANIMAL, animalByName, animalsOfType, type AnimalType } from "@/lib/growth-animals";
 
 const STORAGE_KEY = "fe-kai-growth-v1";
 const FOCUS_KEY = "fe-kai-growth-focus";
@@ -71,6 +84,7 @@ type SaveState = {
   order: string[];
   stats: Record<string, Partial<Record<StatId, number>>>;
   classes: Record<string, string>;
+  mounts: Record<string, MountSelection>;
 };
 
 type UndoSnap = {
@@ -93,6 +107,7 @@ const INITIAL: SaveState = {
   order: [],
   stats: {},
   classes: {},
+  mounts: {},
 };
 
 function loadSave(): SaveState {
@@ -138,6 +153,19 @@ function loadSave(): SaveState {
         if (typeof value === "string" && CLASSES.some((item) => item.name === value)) classes[name] = value;
       }
     }
+    const mounts: Record<string, MountSelection> = {};
+    if (parsed.mounts && typeof parsed.mounts === "object") {
+      for (const [name, value] of Object.entries(parsed.mounts)) {
+        if (!value || typeof value !== "object") continue;
+        const entry = value as { animal?: unknown; affection?: unknown };
+        if (typeof entry.animal !== "string" || !animalByName(entry.animal)) continue;
+        const affection =
+          typeof entry.affection === "number" && Number.isFinite(entry.affection)
+            ? Math.min(5, Math.max(0, Math.floor(entry.affection)))
+            : 5;
+        mounts[name] = { animal: entry.animal, affection };
+      }
+    }
     return {
       active: typeof parsed.active === "string" ? parsed.active : INITIAL.active,
       records,
@@ -146,6 +174,7 @@ function loadSave(): SaveState {
       order,
       stats,
       classes,
+      mounts,
     };
   } catch {
     return INITIAL;
@@ -341,6 +370,134 @@ function ClassPicker({
                 </button>
               );
             })}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function MountPicker({
+  type,
+  current,
+  onPick,
+  onClose,
+}: {
+  type: AnimalType;
+  current: string | null;
+  onPick: (name: string | null) => void;
+  onClose: () => void;
+}) {
+  const choices = animalsOfType(type);
+  return (
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="騎乗動物"
+        className="flex max-h-[85dvh] w-full max-w-3xl flex-col rounded-2xl border border-border bg-bg shadow-xl"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-center justify-between gap-3 px-4 pt-4">
+          <h2 className="font-display text-xl font-bold text-fg">騎乗動物（{ANIMAL_TYPE_LABEL[type]}）</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-10 rounded-full border border-border bg-surface px-3 text-sm font-medium text-fg"
+          >
+            閉じる
+          </button>
+        </div>
+        <div className="mt-2 min-h-0 flex-1 overflow-y-auto px-3 pb-6">
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              aria-pressed={current === null}
+              onClick={() => onPick(null)}
+              className={
+                "h-12 rounded-xl px-2 text-sm font-bold " +
+                (current === null ? "bg-primary text-primary-fg" : "bg-surface-2 text-fg")
+              }
+            >
+              なし
+            </button>
+            {choices.map((animal) => (
+              <button
+                key={animal.name}
+                type="button"
+                aria-pressed={animal.name === current}
+                onClick={() => onPick(animal.name)}
+                className={
+                  "h-12 rounded-xl px-2 text-sm font-bold " +
+                  (animal.name === current ? "bg-primary text-primary-fg" : "bg-surface-2 text-fg")
+                }
+              >
+                {animal.name}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function RecommendationDialog({
+  timing,
+  items,
+  currentClass,
+  currentCount,
+  onPick,
+  onClose,
+}: {
+  timing: "now" | "next";
+  items: ClassRecommendation[];
+  currentClass: string;
+  currentCount: number;
+  onPick: (name: string) => void;
+  onClose: () => void;
+}) {
+  return (
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={timing === "now" ? "現在転職推奨" : "次回転職推奨"}
+        className="flex max-h-[85dvh] w-full max-w-3xl flex-col rounded-2xl border border-border bg-bg shadow-xl"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-center justify-between gap-3 px-4 pt-4">
+          <h2 className="font-display text-xl font-bold text-fg">{timing === "now" ? "現在転職推奨" : "次回転職推奨"}</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-10 rounded-full border border-border bg-surface px-3 text-sm font-medium text-fg"
+          >
+            閉じる
+          </button>
+        </div>
+        <p className="px-4 pt-1 text-xs text-muted">
+          {timing === "now" ? "入力中のレベル" : "次のレベル"}では、今の兵種（{currentClass}・{currentCount}種アップ）より
+          多く上がる兵種です。タップすると転職します。
+        </p>
+        <div className="mt-2 min-h-0 flex-1 overflow-y-auto px-3 pb-6">
+          <div className="flex flex-col gap-2">
+            {items.map((item) => (
+              <button
+                key={item.className}
+                type="button"
+                onClick={() => onPick(item.className)}
+                className="rounded-xl bg-surface-2 px-3 py-2 text-left"
+              >
+                <span className="flex items-baseline justify-between gap-2">
+                  <span className="text-sm font-bold text-fg">{item.className}</span>
+                  <span className="text-sm font-bold text-predict">{item.count}種アップ</span>
+                </span>
+                <span className="mt-0.5 block text-xs text-muted">
+                  {STATS.filter((stat) => item.grown[stat.id]).map((stat) => stat.label).join("・")}
+                </span>
+              </button>
+            ))}
           </div>
         </div>
       </div>
@@ -562,6 +719,8 @@ export function GrowthMemo() {
   const [pickingClass, setPickingClass] = useState(false);
   const [seedPadOpen, setSeedPadOpen] = useState(false);
   const [seedDraft, setSeedDraft] = useState("");
+  const [pickingAnimal, setPickingAnimal] = useState(false);
+  const [recList, setRecList] = useState<{ timing: "now" | "next"; items: ClassRecommendation[] } | null>(null);
   const [wakeSeconds, setWakeSeconds] = useState<number | null>(null);
   const [wakeDraft, setWakeDraft] = useState<string | null>(null);
   const [wakeSupported, setWakeSupported] = useState(true);
@@ -1042,7 +1201,33 @@ export function GrowthMemo() {
   const autoSeed = editing === null ? nextRecordSeed(levels) : null;
   const focusSeed = editing === null ? (draft.seed ?? autoSeed ?? undefined) : levels[editing]?.seed;
   const focusSeedIsAuto = editing === null && !draft.seed && !!autoSeed;
-  const predicted = predictGrowth(focusSeed, state.active, activeClass.name);
+  const activeMount = state.mounts[state.active] ?? null;
+  const classAnimal = CLASS_ANIMAL[activeClass.name] ?? null;
+  const mountFor = (className: string): MountSelection | null => {
+    const info = CLASS_ANIMAL[className];
+    if (!info || !activeMount) return null;
+    const animal = animalByName(activeMount.animal);
+    return animal && animal.type === info.type ? activeMount : null;
+  };
+  const focusMount = mountFor(activeClass.name);
+  const focusOptions = { mount: focusMount, level: focusLevel.after };
+  const predicted = predictGrowth(focusSeed, state.active, activeClass.name, focusOptions);
+  const focusSeedValue = parseSeed(focusSeed);
+  const nextSeedText = focusSeedValue === null ? undefined : formatSeed(stepSeed(focusSeedValue));
+  const currentRecs = classRecommendations(focusSeed, state.active, activeClass.name, focusLevel.after, focusMount);
+  const nextRecs = classRecommendations(nextSeedText, state.active, activeClass.name, focusLevel.after + 1, focusMount);
+  const currentCount = grownStatCount(predicted);
+  const nextCount = grownStatCount(
+    predictGrowth(nextSeedText, state.active, activeClass.name, { mount: focusMount, level: focusLevel.after + 1 }),
+  );
+
+  function setMount(next: MountSelection | null) {
+    const mounts = { ...state.mounts };
+    if (next) mounts[state.active] = next;
+    else delete mounts[state.active];
+    remember(next ? "騎乗動物を変更しました" : "騎乗動物を外しました", { ...state, mounts }, editing, draft);
+    setPickingAnimal(false);
+  }
 
   function openSeedPad() {
     setSeedDraft(focusSeed ?? "");
@@ -1370,6 +1555,61 @@ export function GrowthMemo() {
               {activeClass.name}
             </button>
           </div>
+          {classAnimal ? (
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPickingAnimal(true)}
+                className="rounded-full bg-surface-2 px-3 py-2 text-sm font-bold text-fg"
+              >
+                {focusMount ? `騎乗：${activeMount?.animal}` : `騎乗動物（${ANIMAL_TYPE_LABEL[classAnimal.type]}）`}
+              </button>
+              {focusMount && activeMount ? (
+                <span className="flex items-center gap-1">
+                  <span className="text-xs text-muted">親密度</span>
+                  {[0, 1, 2, 3, 4, 5].map((value) => (
+                    <button
+                      key={value}
+                      type="button"
+                      aria-pressed={activeMount.affection === value}
+                      onClick={() => setMount({ animal: activeMount.animal, affection: value })}
+                      className={
+                        "size-8 rounded-full text-sm font-bold " +
+                        (activeMount.affection === value ? "bg-primary text-primary-fg" : "bg-surface-2 text-fg")
+                      }
+                    >
+                      {value}
+                    </button>
+                  ))}
+                </span>
+              ) : activeMount ? (
+                <span className="text-xs text-muted">今の動物はこの兵種に乗れません</span>
+              ) : null}
+              {classAnimal.multiplier > 1 ? <span className="text-xs text-muted">動物補正×{classAnimal.multiplier}</span> : null}
+            </div>
+          ) : null}
+          {currentRecs.length > 0 || nextRecs.length > 0 ? (
+            <div className="mt-2 flex flex-wrap gap-2">
+              {currentRecs.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setRecList({ timing: "now", items: currentRecs })}
+                  className="rounded-full bg-predict px-3 py-2 text-sm font-bold text-predict-fg"
+                >
+                  現在転職推奨（{currentRecs.length}）
+                </button>
+              ) : null}
+              {nextRecs.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setRecList({ timing: "next", items: nextRecs })}
+                  className="rounded-full border border-predict bg-surface-2 px-3 py-2 text-sm font-bold text-fg"
+                >
+                  次回転職推奨（{nextRecs.length}）
+                </button>
+              ) : null}
+            </div>
+          ) : null}
         </div>
         <div className="grid grid-cols-2 gap-2">
           {STAT_INPUT_ROWS.flatMap((row) =>
@@ -1674,7 +1914,7 @@ export function GrowthMemo() {
                           aria-label={`${marked} ${row.confirmed ? "確定済み" : "未確定"} ${grewLabel(row)}`}
                           className="flex min-h-11 flex-1 items-center"
                         >
-                          <GrowthDots row={row} predicted={predictGrowth(row.seed, state.active, activeClass.name)} />
+                          <GrowthDots row={row} predicted={predictGrowth(row.seed, state.active, activeClass.name, { mount: focusMount, level: levelEnds(afterLevel, index).after })} />
                         </button>
                       </div>
                     </li>
@@ -1698,7 +1938,7 @@ export function GrowthMemo() {
                         ) : null}
                         {marked}
                       </span>
-                      <GrowthDots row={row} predicted={predictGrowth(row.seed, state.active, activeClass.name)} />
+                      <GrowthDots row={row} predicted={predictGrowth(row.seed, state.active, activeClass.name, { mount: focusMount, level: levelEnds(afterLevel, index).after })} />
                     </button>
                   </li>
                 );
@@ -1866,6 +2106,29 @@ export function GrowthMemo() {
       ) : null}
       {pickingClass ? (
         <ClassPicker current={activeClass.name} onPick={changeClass} onClose={() => setPickingClass(false)} />
+      ) : null}
+      {pickingAnimal && classAnimal ? (
+        <MountPicker
+          type={classAnimal.type}
+          current={focusMount ? (activeMount?.animal ?? null) : null}
+          onPick={(name) =>
+            setMount(name ? { animal: name, affection: activeMount?.animal === name ? activeMount.affection : 5 } : null)
+          }
+          onClose={() => setPickingAnimal(false)}
+        />
+      ) : null}
+      {recList ? (
+        <RecommendationDialog
+          timing={recList.timing}
+          items={recList.items}
+          currentClass={activeClass.name}
+          currentCount={recList.timing === "now" ? currentCount : nextCount}
+          onPick={(name) => {
+            changeClass(name);
+            setRecList(null);
+          }}
+          onClose={() => setRecList(null)}
+        />
       ) : null}
     </main>
   );
