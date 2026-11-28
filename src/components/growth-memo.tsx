@@ -1235,6 +1235,10 @@ export function GrowthMemo() {
   };
   const focusRow = editing === null ? undefined : levels[editing];
   const focusOptions = { mount: focusRow ? mountOfRow(focusRow) : focusMount, level: focusLevel.after };
+  // 動物欄の表示対象：編集中はその回の兵種と、その回に保存された動物を基準にする。
+  const focusClassAnimal = CLASS_ANIMAL[focusClassName] ?? null;
+  const mountBlockAnimal = editing === null ? classAnimal : focusClassAnimal;
+  const displayMount = editing === null ? activeClassMount : focusRow ? mountOfRow(focusRow) : null;
   const predicted = predictGrowth(focusSeed, state.active, focusClassName, focusOptions);
   const focusRates = effectiveGrowthRates(state.active, focusClassName, focusOptions);
   const focusSeedValue = parseSeed(focusSeed);
@@ -1305,7 +1309,7 @@ export function GrowthMemo() {
     if (!levels[editing]?.seed) return;
     const nextRows = skipSeedAt(levels, editing);
     remember(
-      `${editing + 1}回目のSeedを1つスキップしました`,
+      `${editing + 1}回目のSeedを1つ飛ばしました`,
       { ...state, records: { ...state.records, [state.active]: nextRows } },
       editing,
       nextRows[editing] ?? draft,
@@ -1651,27 +1655,27 @@ export function GrowthMemo() {
               {editing === null ? activeClass.name : focusClassName}
             </button>
           </div>
-          {classAnimal ? (
+          {mountBlockAnimal ? (
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => setPickingAnimal(true)}
                 className="rounded-full bg-surface-2 px-3 py-2 text-sm font-bold text-fg"
               >
-                {activeClassMount ? `騎乗：${activeMount?.animal}` : `騎乗動物（${ANIMAL_TYPE_LABEL[classAnimal.type]}）`}
+                {displayMount ? `騎乗：${displayMount.animal}` : `騎乗動物（${ANIMAL_TYPE_LABEL[mountBlockAnimal.type]}）`}
               </button>
-              {activeClassMount && activeMount ? (
+              {displayMount ? (
                 <span className="flex items-center gap-1">
                   <span className="text-xs text-muted">親密度</span>
                   {[0, 1, 2, 3, 4, 5].map((value) => (
                     <button
                       key={value}
                       type="button"
-                      aria-pressed={activeMount.affection === value}
-                      onClick={() => setMount({ animal: activeMount.animal, affection: value })}
+                      aria-pressed={displayMount.affection === value}
+                      onClick={() => setMount({ animal: displayMount.animal, affection: value })}
                       className={
                         "size-8 rounded-full text-sm font-bold " +
-                        (activeMount.affection === value ? "bg-primary text-primary-fg" : "bg-surface-2 text-fg")
+                        (displayMount.affection === value ? "bg-primary text-primary-fg" : "bg-surface-2 text-fg")
                       }
                     >
                       {value}
@@ -1681,7 +1685,9 @@ export function GrowthMemo() {
               ) : activeMount ? (
                 <span className="text-xs text-muted">今の動物はこの兵種では乗れません</span>
               ) : null}
-              {classAnimal.multiplier > 1 ? <span className="text-xs text-muted">動物補正×{classAnimal.multiplier}</span> : null}
+              {mountBlockAnimal.multiplier > 1 ? (
+                <span className="text-xs text-muted">動物補正×{mountBlockAnimal.multiplier}</span>
+              ) : null}
             </div>
           ) : null}
           {currentRecs.length > 0 || nextRecs.length > 0 ? (
@@ -1819,7 +1825,7 @@ export function GrowthMemo() {
             disabled={focusSeedValue === null}
             className="mt-2 h-11 w-full rounded-xl border border-border bg-surface-2 text-sm font-bold text-fg disabled:cursor-not-allowed disabled:text-muted"
           >
-            1レベルスキップ
+            Seedを1つ飛ばす
           </button>
           <p className="mt-1 text-xs text-muted">
             記録は残したまま、この回のSeedを飛ばして以降のSeedを1つずつ前へずらします。
@@ -2014,8 +2020,13 @@ export function GrowthMemo() {
                             ✓
                           </span>
                         ) : null}
-                        <span className="w-11 shrink-0 text-center text-[10px] leading-tight text-muted">
-                          {row.className ?? "平民"}
+                        <span className="flex w-11 shrink-0 flex-col items-center text-center text-[10px] leading-tight text-muted">
+                          <span>{row.className ?? "平民"}</span>
+                          {row.mount ? (
+                            <span>
+                              {row.mount.animal}・{row.mount.affection}
+                            </span>
+                          ) : null}
                         </span>
                         <button
                           type="button"
@@ -2050,6 +2061,11 @@ export function GrowthMemo() {
                           {marked}
                         </span>
                         <span className="text-[10px] leading-tight">{row.className ?? "平民"}</span>
+                        {row.mount ? (
+                          <span className="text-[10px] leading-tight">
+                            {row.mount.animal}・{row.mount.affection}
+                          </span>
+                        ) : null}
                       </span>
                       <GrowthDots row={row} predicted={predictGrowth(row.seed, state.active, row.className ?? "平民", { mount: mountOfRow(row), level: levelEnds(afterLevel, index).after })} />
                     </button>
@@ -2220,12 +2236,12 @@ export function GrowthMemo() {
       {pickingClass ? (
         <ClassPicker current={activeClass.name} onPick={changeClass} onClose={() => setPickingClass(false)} />
       ) : null}
-      {pickingAnimal && classAnimal ? (
+      {pickingAnimal && mountBlockAnimal ? (
         <MountPicker
-          type={classAnimal.type}
-          current={activeClassMount ? (activeMount?.animal ?? null) : null}
+          type={mountBlockAnimal.type}
+          current={displayMount?.animal ?? null}
           onPick={(name) =>
-            setMount(name ? { animal: name, affection: activeMount?.animal === name ? activeMount.affection : 5 } : null)
+            setMount(name ? { animal: name, affection: displayMount?.animal === name ? displayMount.affection : 5 } : null)
           }
           onClose={() => setPickingAnimal(false)}
         />
