@@ -44,6 +44,7 @@ import {
   type StatId,
   type Unit,
 } from "@/lib/growth";
+import { applySeedAt, nextRecordSeed, predictGrowth, rechainedAfterSkip } from "@/lib/growth-seed";
 
 const STORAGE_KEY = "fe-kai-growth-v1";
 const FOCUS_KEY = "fe-kai-growth-focus";
@@ -176,13 +177,17 @@ function grewLabel(row: Growth): string {
   return names.length ? names.join("・") : "成長なし";
 }
 
-function GrowthDots({ row }: { row: Growth }) {
+function GrowthDots({ row, predicted }: { row: Growth; predicted?: Record<StatId, boolean> | null }) {
+  const dot = (id: StatId) => {
+    if (predicted?.[id]) return row[id] ? "bg-predict" : "border border-predict bg-transparent";
+    return row[id] ? "bg-gold" : "border border-muted bg-transparent";
+  };
   return (
     <>
       <span className="grid flex-1 grid-cols-5">
         {STAT_LEAD.map((stat) => (
           <span key={stat.id} className="flex justify-center" aria-hidden="true">
-            <span className={"size-3 rounded-full " + (row[stat.id] ? "bg-gold" : "border border-muted bg-transparent")} />
+            <span className={"size-3 rounded-full " + dot(stat.id)} />
           </span>
         ))}
       </span>
@@ -192,7 +197,7 @@ function GrowthDots({ row }: { row: Growth }) {
       <span className="grid flex-1 grid-cols-4">
         {STAT_REAR.map((stat) => (
           <span key={stat.id} className="flex justify-center" aria-hidden="true">
-            <span className={"size-3 rounded-full " + (row[stat.id] ? "bg-gold" : "border border-muted bg-transparent")} />
+            <span className={"size-3 rounded-full " + dot(stat.id)} />
           </span>
         ))}
       </span>
@@ -555,6 +560,8 @@ export function GrowthMemo() {
   const [importNote, setImportNote] = useState("");
   const [statDraft, setStatDraft] = useState<Partial<Record<StatId, string>>>({});
   const [pickingClass, setPickingClass] = useState(false);
+  const [seedPadOpen, setSeedPadOpen] = useState(false);
+  const [seedDraft, setSeedDraft] = useState("");
   const [wakeSeconds, setWakeSeconds] = useState<number | null>(null);
   const [wakeDraft, setWakeDraft] = useState<string | null>(null);
   const [wakeSupported, setWakeSupported] = useState(true);
@@ -587,6 +594,10 @@ export function GrowthMemo() {
     if (!ready) return;
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   }, [state, ready]);
+
+  useEffect(() => {
+    setSeedPadOpen(false);
+  }, [state.active, editing]);
 
   useEffect(() => {
     if (!ready || wakeSeconds === null || !wakeSupported) return;
@@ -742,7 +753,8 @@ export function GrowthMemo() {
   }
 
   function recordLevel() {
-    const nextRows = [...levels, { ...draft }];
+    const seed = draft.seed ?? nextRecordSeed(levels) ?? undefined;
+    const nextRows = [...levels, { ...draft, ...(seed ? { seed } : {}) }];
     const marked = levelLabel(afterOf(state), nextRows.length - 1);
     remember(
       `${marked}を記録しました`,
@@ -755,7 +767,8 @@ export function GrowthMemo() {
   function skipSelected() {
     if (editing === null || levels[editing]?.confirmed) return;
     const removed = editing + 1;
-    const nextRows = skipLevel(levels, editing);
+    const removedRow = levels[editing];
+    const nextRows = rechainedAfterSkip(skipLevel(levels, editing), removedRow, editing);
     remember(
       `${removed}回目を消し、以降を前へ詰めました`,
       { ...state, records: { ...state.records, [state.active]: nextRows } },
@@ -873,7 +886,8 @@ export function GrowthMemo() {
         setDraft((current) => ({ ...current, confirmed: false }));
         return;
       }
-      const saved = { ...draft, confirmed: true };
+      const seed = draft.seed ?? nextRecordSeed(levels) ?? undefined;
+      const saved = { ...draft, confirmed: true, ...(seed ? { seed } : {}) };
       const nextRows = applyConfirmed([...levels, saved], levels.length, true);
       const marked = levelLabel(afterOf(state), nextRows.length - 1);
       remember(
@@ -1025,6 +1039,32 @@ export function GrowthMemo() {
   const focusLevel = levelEnds(afterLevel, focusIndex);
   const draftingFirst = levels.length === 0;
   const activeClass = classInfo(state.classes[state.active]);
+  const autoSeed = editing === null ? nextRecordSeed(levels) : null;
+  const focusSeed = editing === null ? (draft.seed ?? autoSeed ?? undefined) : levels[editing]?.seed;
+  const focusSeedIsAuto = editing === null && !draft.seed && !!autoSeed;
+  const predicted = predictGrowth(focusSeed, state.active, activeClass.name);
+
+  function openSeedPad() {
+    setSeedDraft(focusSeed ?? "");
+    setSeedPadOpen(true);
+  }
+
+  function commitSeed() {
+    if (seedDraft.length !== 8) return;
+    if (editing === null) {
+      setDraft((current) => ({ ...current, seed: seedDraft }));
+      setSeedPadOpen(false);
+      return;
+    }
+    const nextRows = applySeedAt(levels, editing, seedDraft);
+    remember(
+      `${editing + 1}回目のSeedを変更し、以降を再計算しました`,
+      { ...state, records: { ...state.records, [state.active]: nextRows } },
+      editing,
+      nextRows[editing] ?? draft,
+    );
+    setSeedPadOpen(false);
+  }
 
   function shownStat(id: StatId): number | null {
     const personal = statBefore(state.stats[state.active]?.[id], levels, focusIndex, id);
@@ -1054,6 +1094,7 @@ export function GrowthMemo() {
     const stat = STATS.find((item) => item.id === id);
     if (!stat) return null;
     const on = activeRow[stat.id];
+    const expected = predicted?.[stat.id] === true;
     return (
       <button
         key={id}
@@ -1062,13 +1103,23 @@ export function GrowthMemo() {
         onClick={() => toggleStat(stat.id)}
         className={
           "flex min-h-16 flex-col items-center justify-center rounded-xl border px-1 text-sm font-medium " +
-          (on ? "border-gold bg-gold text-gold-fg" : "border-border bg-surface-2 text-muted")
+          (on
+            ? "border-gold bg-gold text-gold-fg"
+            : expected
+              ? "border-predict bg-surface-2 text-muted"
+              : "border-border bg-surface-2 text-muted")
         }
       >
-        <span className="text-center text-sm font-bold leading-tight">{stat.label}</span>
+        <span className={"text-center text-sm font-bold leading-tight " + (expected && !on ? "text-predict" : "")}>
+          {stat.label}
+          {expected ? (
+            <span className="ml-1 inline-block size-1.5 rounded-full bg-predict align-middle" aria-hidden="true" />
+          ) : null}
+        </span>
         <span className="text-center text-xs font-bold tabular-nums leading-tight">
           {statChangeLabel(shownStat(stat.id), on)}
         </span>
+        {expected ? <span className="sr-only">成長予測あり</span> : null}
       </button>
     );
   }
@@ -1360,11 +1411,78 @@ export function GrowthMemo() {
             </>
           )}
         </div>
+        <div className="mt-3">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs text-muted">Seed（成長予測）</p>
+            {focusSeed ? (
+              predicted ? (
+                <p className="text-xs font-bold text-predict">予測を表示中</p>
+              ) : (
+                <p className="text-xs text-muted">このキャラの予測データがありません</p>
+              )
+            ) : null}
+          </div>
+          <button
+            type="button"
+            onClick={openSeedPad}
+            aria-expanded={seedPadOpen}
+            className="mt-1 flex h-12 w-full items-center justify-between rounded-xl border border-border bg-surface-2 px-3"
+          >
+            <span className="text-lg font-bold tabular-nums tracking-[0.2em] text-fg">{focusSeed ?? "未設定"}</span>
+            <span className="text-xs text-muted">{focusSeedIsAuto ? "前の記録から自動" : "タップで入力"}</span>
+          </button>
+          {seedPadOpen ? (
+            <div className="mt-2 rounded-xl border border-border bg-surface-2 p-2">
+              <p className="px-1 pb-2 text-center text-xl font-bold tabular-nums tracking-[0.3em] text-fg" aria-live="polite">
+                {seedDraft.padEnd(8, "・")}
+              </p>
+              <div className="grid grid-cols-4 gap-2">
+                {["1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F", "0"].map((key) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setSeedDraft((current) => (current.length >= 8 ? current : current + key))}
+                    className="h-11 rounded-lg border border-border bg-surface text-base font-bold text-fg"
+                  >
+                    {key}
+                  </button>
+                ))}
+              </div>
+              <div className="mt-2 grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSeedDraft((current) => current.slice(0, -1))}
+                  className="h-11 rounded-lg border border-border bg-surface text-sm font-medium text-fg"
+                >
+                  1文字削除
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSeedPadOpen(false)}
+                  className="h-11 rounded-lg border border-border bg-surface text-sm font-medium text-muted"
+                >
+                  閉じる
+                </button>
+                <button
+                  type="button"
+                  onClick={commitSeed}
+                  disabled={seedDraft.length !== 8}
+                  className="h-11 rounded-lg bg-confirm text-sm font-bold text-confirm-fg disabled:cursor-not-allowed disabled:bg-surface disabled:text-muted"
+                >
+                  決定
+                </button>
+              </div>
+            </div>
+          ) : null}
+          <p className="mt-1 text-xs text-muted">
+            Seedを入力すると、その回から自動で進みます。修正すると、それ以降の回のSeedを再計算します。
+          </p>
+        </div>
         {editing !== null ? (
           <p className="mt-2 text-xs text-muted">
             {levels[editing]?.confirmed
               ? "確定済みの回はスキップできません。確定を外すと、その回以降も外れます。"
-              : "選んだ回を消し、それより後の記録を1つずつ前へ詰めます。"}
+              : "選んだ回を消し、それより後の記録を1つずつ前へ詰めます。Seedも1つ前倒しします。"}
           </p>
         ) : null}
       </section>
@@ -1556,7 +1674,7 @@ export function GrowthMemo() {
                           aria-label={`${marked} ${row.confirmed ? "確定済み" : "未確定"} ${grewLabel(row)}`}
                           className="flex min-h-11 flex-1 items-center"
                         >
-                          <GrowthDots row={row} />
+                          <GrowthDots row={row} predicted={predictGrowth(row.seed, state.active, activeClass.name)} />
                         </button>
                       </div>
                     </li>
@@ -1580,7 +1698,7 @@ export function GrowthMemo() {
                         ) : null}
                         {marked}
                       </span>
-                      <GrowthDots row={row} />
+                      <GrowthDots row={row} predicted={predictGrowth(row.seed, state.active, activeClass.name)} />
                     </button>
                   </li>
                 );

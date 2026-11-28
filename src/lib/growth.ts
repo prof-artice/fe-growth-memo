@@ -150,7 +150,7 @@ export function applyConfirmed(levels: Growth[], index: number, on: boolean): Gr
 
 export type StatId = (typeof STATS)[number]["id"];
 
-export type Growth = Record<StatId, boolean> & { confirmed: boolean };
+export type Growth = Record<StatId, boolean> & { confirmed: boolean; seed?: string };
 
 export type Unit = {
   name: string;
@@ -247,6 +247,10 @@ export function sanitizeGrowth(value: unknown): Growth | null {
     growth[stat.id] = flag;
   }
   growth.confirmed = row.confirmed === true;
+  // Growth seed: 16進8桁の文字列だけを残し、大文字・ゼロ埋めにそろえる。
+  if (typeof row.seed === "string" && /^[0-9A-Fa-f]{8}$/.test(row.seed.trim())) {
+    growth.seed = row.seed.trim().toUpperCase();
+  }
   return growth;
 }
 
