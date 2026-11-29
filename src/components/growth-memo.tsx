@@ -253,11 +253,13 @@ function LevelAfterField({
   value,
   onCommit,
   large = false,
+  confirmed = false,
 }: {
   before: number;
   value: number;
   onCommit: (next: number) => void;
   large?: boolean;
+  confirmed?: boolean;
 }) {
   const [text, setText] = useState<string | null>(null);
   const shown = text ?? String(value);
@@ -269,6 +271,11 @@ function LevelAfterField({
           : "flex w-24 shrink-0 items-center justify-center gap-1 whitespace-nowrap text-xs tabular-nums text-muted"
       }
     >
+      {confirmed ? (
+        <span className="shrink-0 font-bold text-confirm" aria-hidden="true">
+          ✓
+        </span>
+      ) : null}
       <span className="shrink-0">{before}</span>
       <span className={"shrink-0 " + (large ? "text-muted" : "")} aria-hidden="true">
         →
@@ -312,6 +319,34 @@ function formatEta(remainingMs: number): string {
   if (seconds >= 3600) return `${Math.floor(seconds / 3600)}時間${Math.floor((seconds % 3600) / 60)}分`;
   if (seconds >= 60) return `${Math.floor(seconds / 60)}分${seconds % 60}秒`;
   return `${seconds}秒`;
+}
+
+let seedFoundAudio: AudioContext | null = null;
+
+/** Seed探索で候補が見つかったときの通知音（2音の短いチャイム）。失敗しても探索は続ける。 */
+function playSeedFoundSound() {
+  try {
+    seedFoundAudio ??= new AudioContext();
+    const ctx = seedFoundAudio;
+    if (ctx.state === "suspended") void ctx.resume();
+    const now = ctx.currentTime;
+    [880, 1318].forEach((frequency, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = frequency;
+      const start = now + i * 0.09;
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.exponentialRampToValueAtTime(0.12, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.18);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + 0.2);
+    });
+  } catch {
+    // 音が出ない環境では何もしない
+  }
 }
 
 function isIosBrowser() {
@@ -1458,8 +1493,10 @@ export function GrowthMemo() {
         return;
       }
       const end = Math.min(SEED_SEARCH_SPACE, pos + CHUNK);
+      const beforeFound = found.length;
       found.push(...scanSeedCandidates(prepared, pos, end, 10 - found.length));
       pos = end;
+      if (found.length > beforeFound) playSeedFoundSound();
       setSeedSearchCandidates([...found]);
       setSeedSearchProgress({ scanned: pos, elapsedMs: performance.now() - startedAt, found: found.length });
       if (found.length >= 10) {
@@ -1545,7 +1582,12 @@ export function GrowthMemo() {
     const through = editing === null ? rows.length - 1 : editing;
     const sheet = raiseInitialsForClass(state.stats[state.active], rows, info, through);
     // 編集中は記録兵種も変更する。未確定の回ならその回以降すべて、確定済みの回ならその回だけ。
-    const nextRows = editing === null ? rows : applyClassChange(rows, editing, info.name);
+    // 騎乗動物も、編集中の回の動物にそろえる（新しい兵種で乗れない場合は外れる）。
+    const editedRow = editing === null ? undefined : rows[editing];
+    const nextRows =
+      editing === null
+        ? rows
+        : applyClassChange(rows, editing, info.name, editedRow ? mountOfRow(editedRow) : null);
     remember(
       `${info.name}に変更しました`,
       {
@@ -1555,7 +1597,7 @@ export function GrowthMemo() {
         ...(editing === null ? {} : { records: { ...state.records, [state.active]: nextRows } }),
       },
       editing,
-      editing === null ? draft : { ...draft, className: info.name },
+      editing === null ? draft : { ...(nextRows[editing] ?? draft) },
     );
     setPickingClass(false);
   }
@@ -2258,21 +2300,17 @@ export function GrowthMemo() {
                   return (
                     <li key={`${state.active}-0`}>
                       <div className={rowClass} data-selected={selected ? "true" : undefined}>
-                        <LevelAfterField
-                          key={state.active}
-                          before={ends.before}
-                          value={ends.after}
-                          onCommit={setAfterLevel}
-                        />
-                        {row.confirmed ? (
-                          <span className="w-4 shrink-0 text-center font-bold text-confirm" aria-hidden="true">
-                            ✓
-                          </span>
-                        ) : null}
-                        <span className="flex w-11 shrink-0 flex-col items-center text-center text-[10px] leading-tight text-muted">
-                          <span>{row.className ?? "平民"}</span>
+                        <span className="flex w-24 shrink-0 flex-col items-center justify-center">
+                          <LevelAfterField
+                            key={state.active}
+                            before={ends.before}
+                            value={ends.after}
+                            onCommit={setAfterLevel}
+                            confirmed={row.confirmed}
+                          />
+                          <span className="text-[10px] leading-tight text-muted">{row.className ?? "平民"}</span>
                           {row.mount ? (
-                            <span>
+                            <span className="text-[10px] leading-tight text-muted">
                               {row.mount.animal}・{row.mount.affection}
                             </span>
                           ) : null}
@@ -2440,6 +2478,19 @@ export function GrowthMemo() {
           label={(name) => `${state.records[name]?.length ?? 0}回`}
           onPick={openExtracted}
         />
+        {lowNames || statNames || closedNames ? (
+          <button
+            type="button"
+            onClick={() => {
+              setLowNames(null);
+              setStatNames(null);
+              setClosedNames(null);
+            }}
+            className="mt-3 h-10 rounded-full border border-border px-3 text-sm font-medium text-muted"
+          >
+            抽出結果をクリア
+          </button>
+        ) : null}
 
         <h3 className="mt-5 text-sm font-medium text-fg">成長Seed特定</h3>
         <p className="mt-1 text-xs text-muted">

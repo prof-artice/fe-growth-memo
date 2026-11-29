@@ -304,6 +304,44 @@ describe("applyClassChange", () => {
     // 元の並びは変更しない
     assert.equal(rows[1]?.className, "闘士");
   });
+
+  it("propagates the edited record's mount to later records when it fits the new class", () => {
+    const rows: Growth[] = [
+      { ...emptyGrowth(), confirmed: true, className: "闘士" },
+      { ...emptyGrowth(), className: "闘士", mount: { animal: "黒馬", affection: 3 } },
+      { ...emptyGrowth(), className: "呪い師", mount: { animal: "野生のペガサス", affection: 1 } },
+    ];
+    const changed = applyClassChange(rows, 1, "戦車兵", { animal: "黒馬", affection: 3 });
+    assert.deepEqual(
+      changed.map((row) => row.mount),
+      [undefined, { animal: "黒馬", affection: 3 }, { animal: "黒馬", affection: 3 }],
+    );
+  });
+
+  it("clears mounts that cannot ride the new class", () => {
+    const rows: Growth[] = [
+      { ...emptyGrowth(), className: "闘士", mount: { animal: "黒馬", affection: 3 } },
+      { ...emptyGrowth(), className: "呪い師", mount: { animal: "黒馬", affection: 5 } },
+    ];
+    const changed = applyClassChange(rows, 0, "天翼兵", { animal: "黒馬", affection: 3 });
+    assert.deepEqual(
+      changed.map((row) => row.mount),
+      [undefined, undefined],
+    );
+  });
+
+  it("keeps compatible mounts when the edited record has no mount", () => {
+    const rows: Growth[] = [
+      { ...emptyGrowth(), className: "闘士" },
+      { ...emptyGrowth(), className: "呪い師", mount: { animal: "野生のペガサス", affection: 2 } },
+      { ...emptyGrowth(), className: "兵士", mount: { animal: "黒馬", affection: 2 } },
+    ];
+    const changed = applyClassChange(rows, 0, "天翼兵", null);
+    assert.deepEqual(
+      changed.map((row) => row.mount),
+      [undefined, { animal: "野生のペガサス", affection: 2 }, undefined],
+    );
+  });
 });
 
 describe("pegasus classes", () => {

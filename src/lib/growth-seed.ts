@@ -372,13 +372,36 @@ export function seedFromPrevious(rows: Growth[], index: number): string | null {
 /**
  * 編集中の回の兵種変更を記録へ反映する。
  * 未確定の回ならその回以降すべての記録、確定済みの回ならその回だけを変更する。
+ * mount を渡すと騎乗動物もそろえる：編集中の回の動物が新しい兵種でも乗れるなら
+ * 対象の回すべてに同じ動物を設定し、乗れないなら対象の回の動物を外す。
+ * mount が null（編集中の回に動物がいない）なら、新しい兵種で乗れない動物だけを外す。
  */
-export function applyClassChange(rows: Growth[], editing: number, className: string): Growth[] {
+export function applyClassChange(
+  rows: Growth[],
+  editing: number,
+  className: string,
+  mount?: MountSelection | null,
+): Growth[] {
   const edited = rows[editing];
   if (!edited) return rows;
+  const classAnimal = CLASS_ANIMAL[className];
+  const mountAnimal = mount ? animalByName(mount.animal) : undefined;
+  const mountFits = Boolean(mount && classAnimal && mountAnimal && mountAnimal.type === classAnimal.type);
   return rows.map((row, index) => {
     const inScope = edited.confirmed ? index === editing : index >= editing;
-    return inScope ? { ...row, className } : row;
+    if (!inScope) return row;
+    const next: Growth = { ...row, className };
+    if (mount !== undefined) {
+      if (mountFits && mount) {
+        next.mount = { animal: mount.animal, affection: mount.affection };
+      } else if (mount) {
+        delete next.mount;
+      } else if (next.mount) {
+        const ownAnimal = animalByName(next.mount.animal);
+        if (!(classAnimal && ownAnimal && ownAnimal.type === classAnimal.type)) delete next.mount;
+      }
+    }
+    return next;
   });
 }
 
