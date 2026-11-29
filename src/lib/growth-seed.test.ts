@@ -18,9 +18,13 @@ import {
   removeSeedAt,
   rollLevelUp,
   seedFromPrevious,
+  matchObservations,
+  scanSeedCandidates,
+  prepareObservations,
   predictGrowthDetailed,
   skipSeedAt,
   stepSeed,
+  type SeedObservation,
 } from "./growth-seed.ts";
 import { emptyGrowth, sanitizeGrowth, type Growth } from "./growth.ts";
 
@@ -376,5 +380,38 @@ describe("seed growth values and part 3", () => {
     assert.equal(guaranteedStatCount("ムウ", true), 0);
     assert.equal(guaranteedStatCount("イシュマール"), 0);
     assert.equal(guaranteedStatCount("イシュマール", true), 0);
+  });
+});
+
+describe("seed identification scan", () => {
+  it("finds the seed that produced the observed growth pattern", () => {
+    const rates = effectiveGrowthRates("ムウ", "平民");
+    assert.ok(rates);
+    const ratesInOrder = SEED_STAT_ORDER.map((id) => rates[id]);
+    const startSeed = 0x71fdf57b;
+    // 3レベル分の観測を、既知の Seed 連鎖から作る
+    const observations: SeedObservation[] = [];
+    let current = startSeed;
+    for (let level = 0; level < 3; level++) {
+      const { gains } = rollLevelUp(current, ratesInOrder, 2);
+      let mask = 0;
+      gains.forEach((gain, i) => {
+        if (gain > 0) mask |= 1 << i;
+      });
+      observations.push({ ratesInOrder, target: 2, grownMask: mask });
+      current = stepSeed(current);
+    }
+    const prepared = prepareObservations(observations);
+    const found = scanSeedCandidates(prepared, startSeed - 5000, startSeed + 5000, 100);
+    assert.ok(found.includes(startSeed), `expected ${startSeed} in ${found.join(",")}`);
+    // 見つかった候補はすべて観測と一致する
+    for (const candidate of found) assert.ok(matchObservations(candidate, prepared));
+  });
+
+  it("returns nothing when the pattern cannot match", () => {
+    // 成長率0の能力（9番目）が上がった観測は、どう引いても一致しない
+    const ratesInOrder = [50, 50, 50, 50, 50, 50, 50, 50, 0];
+    const prepared = prepareObservations([{ ratesInOrder, target: 2, grownMask: 0b100000000 }]);
+    assert.deepEqual(scanSeedCandidates(prepared, 0, 200000, 100), []);
   });
 });

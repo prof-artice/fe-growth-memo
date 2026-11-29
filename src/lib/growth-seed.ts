@@ -430,3 +430,90 @@ export function rechainedAfterSkip(
   if (removedSeed) return applySeedAt(rowsAfterSkip, index, removedSeed);
   return rowsAfterSkip;
 }
+
+/** Seed特定で探索する候補の総数（31ビット分）。 */
+export const SEED_SEARCH_SPACE = 0x80000000;
+
+/** Seed特定の観測1レベル分。grownMask は SEED_STAT_ORDER のビットで「上がった能力」を表す。 */
+export type SeedObservation = {
+  ratesInOrder: number[];
+  target: number;
+  grownMask: number;
+};
+
+export type PreparedObservation = {
+  guaranteedMask: number;
+  draws: { bit: number; remainder: number; weight: number }[];
+  eligibleCount: number;
+  target: number;
+  grownMask: number;
+};
+
+export function prepareObservations(observations: SeedObservation[]): PreparedObservation[] {
+  return observations.map((obs) => {
+    const eligible = obs.ratesInOrder.map((rate) => Math.max(0, rate));
+    return {
+      guaranteedMask: eligible.reduce((mask, rate, i) => (rate >= 100 ? mask | (1 << i) : mask), 0),
+      draws: eligible
+        .map((rate, i) => ({ bit: 1 << i, remainder: rate % 100, weight: rate * 100 }))
+        .filter((draw) => draw.remainder > 0),
+      eligibleCount: eligible.filter((rate) => rate > 0).length,
+      target: Math.min(obs.target, eligible.filter((rate) => rate > 0).length),
+      grownMask: obs.grownMask,
+    };
+  });
+}
+
+/** rollLevelUp と同じ判定で、上がった能力のビットマスクだけを返す（探索用に軽量化）。 */
+function rollGrownMask(seed: number, prep: PreparedObservation): number {
+  const rng = initRng(seed);
+  let bonusMask = 0;
+  let grown = 0;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    bonusMask = 0;
+    for (const draw of prep.draws) {
+      if (next31(rng) % 1_000_000 < draw.remainder * 10_000) bonusMask |= draw.bit;
+    }
+    grown = popcount(prep.guaranteedMask | bonusMask);
+    if (grown >= Math.max(1, prep.target)) break;
+  }
+  while (grown < prep.target) {
+    const candidates = prep.draws.filter((draw) => !((prep.guaranteedMask | bonusMask) & draw.bit));
+    const totalWeight = candidates.reduce((sum, draw) => sum + draw.weight, 0);
+    if (totalWeight <= 0) break;
+    let ticket = next31(rng) % totalWeight;
+    for (const draw of candidates) {
+      if (ticket < draw.weight) {
+        bonusMask |= draw.bit;
+        grown += 1;
+        break;
+      }
+      ticket -= draw.weight;
+    }
+  }
+  return prep.guaranteedMask | bonusMask;
+}
+
+/** 候補 Seed（最初の観測の開始 Seed）が全観測と一致するか。 */
+export function matchObservations(seed: number, prepared: PreparedObservation[]): boolean {
+  let current = seed;
+  for (const prep of prepared) {
+    if (rollGrownMask(current, prep) !== prep.grownMask) return false;
+    current = stepSeed(current);
+  }
+  return true;
+}
+
+/** [start, end) の範囲を走査し、一致した候補 Seed を最大 limit 件まで返す。 */
+export function scanSeedCandidates(
+  prepared: PreparedObservation[],
+  start: number,
+  end: number,
+  limit: number,
+): number[] {
+  const found: number[] = [];
+  for (let seed = start; seed < end && found.length < limit; seed++) {
+    if (matchObservations(seed, prepared)) found.push(seed);
+  }
+  return found;
+}
