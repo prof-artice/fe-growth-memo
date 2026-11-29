@@ -16,6 +16,7 @@ import {
   predictGrowth,
   rechainedAfterSkip,
   rollLevelUp,
+  seedFromPrevious,
   skipSeedAt,
   stepSeed,
 } from "./growth-seed.ts";
@@ -312,5 +313,27 @@ describe("pegasus classes", () => {
     assert.deepEqual(animalBonusRates("天翼兵", { animal: "黒馬", affection: 5 }), {
       hp: 0, str: 0, mag: 0, spd: 0, skl: 0, def: 0, res: 0, lck: 0, cha: 0,
     });
+  });
+});
+
+describe("seedFromPrevious", () => {
+  it("chains from the nearest recorded seed across unset records", () => {
+    const rows: Growth[] = [
+      { ...emptyGrowth(), seed: "00000000" },
+      { ...emptyGrowth() },
+      { ...emptyGrowth() },
+    ];
+    assert.equal(seedFromPrevious(rows, 1), formatSeed(stepSeed(0)));
+    assert.equal(seedFromPrevious(rows, 2), formatSeed(advanceSeed(0, 2)));
+    assert.equal(seedFromPrevious(rows, 3), formatSeed(advanceSeed(0, 3)));
+    // 次の新規記録用も同じ連鎖になる
+    assert.equal(nextRecordSeed(rows), formatSeed(advanceSeed(0, 3)));
+  });
+
+  it("returns null when no previous seed exists", () => {
+    const rows: Growth[] = [{ ...emptyGrowth() }, { ...emptyGrowth(), seed: "00000001" }];
+    assert.equal(seedFromPrevious(rows, 0), null);
+    assert.equal(seedFromPrevious(rows, 1), null);
+    assert.equal(nextRecordSeed([{ ...emptyGrowth() }]), null);
   });
 });

@@ -322,10 +322,19 @@ export function applySeedAt(rows: Growth[], index: number, seedText: string): Gr
  * 直前に Seed が無ければ null。
  */
 export function nextRecordSeed(rows: Growth[]): string | null {
-  const last = rows[rows.length - 1];
-  const seed = parseSeed(last?.seed);
-  if (seed === null) return null;
-  return formatSeed(stepSeed(seed));
+  return seedFromPrevious(rows, rows.length);
+}
+
+/**
+ * index の回の Seed を、直前で最も近い記録済み Seed から連鎖で求める。
+ * 間に Seed 未設定の回があれば、その分だけ進める。前に記録済み Seed が無ければ null。
+ */
+export function seedFromPrevious(rows: Growth[], index: number): string | null {
+  for (let j = Math.min(index, rows.length) - 1; j >= 0; j--) {
+    const seed = parseSeed(rows[j]?.seed);
+    if (seed !== null) return formatSeed(advanceSeed(seed, index - j));
+  }
+  return null;
 }
 
 /**
