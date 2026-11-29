@@ -283,7 +283,7 @@ export function grownStatCount(predicted: Record<StatId, boolean> | null): numbe
 
 /**
  * レベルに応じた転職候補の兵種名。
- * Lv1～5は平民のみ、Lv6～20は初級、Lv21～34は初級＋中級、
+ * Lv1～5は平民のみ、Lv6～20は初級、Lv21～35は初級＋中級、
  * Lv35～45は初級＋中級＋上級、Lv46～は最上級まで。神将級は候補にしない。
  */
 export function candidateClassNames(level: number): string[] {
@@ -291,7 +291,7 @@ export function candidateClassNames(level: number): string[] {
   const tiers =
     level <= 20
       ? ["初級"]
-      : level <= 34
+      : level <= 35
         ? ["初級", "中級"]
         : level <= 45
           ? ["初級", "中級", "上級"]

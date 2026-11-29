@@ -201,8 +201,8 @@ describe("class recommendations", () => {
     assert.equal(candidateClassNames(6).length, 6);
     assert.equal(candidateClassNames(20).length, 6);
     assert.equal(candidateClassNames(21).length, 18);
-    assert.equal(candidateClassNames(34).length, 18);
-    assert.equal(candidateClassNames(35).length, 35);
+    assert.equal(candidateClassNames(35).length, 18);
+    assert.equal(candidateClassNames(36).length, 35);
     assert.equal(candidateClassNames(45).length, 35);
     assert.equal(candidateClassNames(46).length, 51);
     assert.ok(!candidateClassNames(46).includes("ザ・ブレイド"));

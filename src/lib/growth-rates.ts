@@ -369,7 +369,7 @@ export const CLASS_GROWTH: Record<string, GrowthRates> = {
   },
 };
 
-/** 兵種の階級（ソルバーの ClassTier に対応）。 */
+/** 兵種の階級（FEFWRNGSolverの ClassTier に対応）。 */
 export const CLASS_TIER: Record<string, string> = {
   "平民": "初級",
   "闘士": "初級",
