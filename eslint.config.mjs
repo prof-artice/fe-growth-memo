@@ -31,6 +31,10 @@ export default tseslint.config(
     },
     rules: {
       ...reactHooks.configs.recommended.rules,
+      // eslint-plugin-react-hooks v7 で追加された React Compiler 系ルール。
+      // 既存コード（テンプレート由来のパターン）が広く抵触するため、当面オフにする。
+      "react-hooks/refs": "off",
+      "react-hooks/set-state-in-effect": "off",
       "react-refresh/only-export-components": [
         "warn",
         { allowConstantExport: true },
