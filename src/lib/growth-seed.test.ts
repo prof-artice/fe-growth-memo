@@ -15,6 +15,7 @@ import {
   parseSeed,
   predictGrowth,
   rechainedAfterSkip,
+  removeSeedAt,
   rollLevelUp,
   seedFromPrevious,
   skipSeedAt,
@@ -335,5 +336,20 @@ describe("seedFromPrevious", () => {
     assert.equal(seedFromPrevious(rows, 0), null);
     assert.equal(seedFromPrevious(rows, 1), null);
     assert.equal(nextRecordSeed([{ ...emptyGrowth() }]), null);
+  });
+});
+
+describe("removeSeedAt", () => {
+  it("removes only the target record's seed", () => {
+    const rows: Growth[] = [
+      { ...emptyGrowth(), seed: "00000000" },
+      { ...emptyGrowth(), seed: formatSeed(stepSeed(0)) },
+      { ...emptyGrowth(), seed: formatSeed(advanceSeed(0, 2)) },
+    ];
+    const removed = removeSeedAt(rows, 1);
+    assert.equal(removed[0]?.seed, "00000000");
+    assert.equal(removed[1]?.seed, undefined);
+    assert.equal(removed[2]?.seed, formatSeed(advanceSeed(0, 2)));
+    assert.equal(rows[1]?.seed, formatSeed(stepSeed(0)));
   });
 });
