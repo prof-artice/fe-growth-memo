@@ -18,6 +18,7 @@ import {
   removeSeedAt,
   rollLevelUp,
   seedFromPrevious,
+  predictGrowthDetailed,
   skipSeedAt,
   stepSeed,
 } from "./growth-seed.ts";
@@ -351,5 +352,29 @@ describe("removeSeedAt", () => {
     assert.equal(removed[1]?.seed, undefined);
     assert.equal(removed[2]?.seed, formatSeed(advanceSeed(0, 2)));
     assert.equal(rows[1]?.seed, formatSeed(stepSeed(0)));
+  });
+});
+
+describe("seed growth values and part 3", () => {
+  it("reports the rolled value for each drawn stat", () => {
+    const detailed = predictGrowthDetailed("71FDF57B", "ムウ", "平民");
+    assert.ok(detailed);
+    // 端数がある能力は 0〜99 の抽選値、端数なし（魅力40は端数40→抽選あり／力50等も抽選あり）
+    // ムウ平民: HP50 力50 魔力25 技50 速さ50 幸運30 守備40 魔防30 魅力40 → 全て端数あり
+    const rates = effectiveGrowthRates("ムウ", "平民");
+    assert.ok(rates);
+    for (const id of SEED_STAT_ORDER) {
+      const roll: number | null = detailed.rolls[id];
+      assert.ok(roll !== null && roll >= 0 && roll <= 99, `${id} roll`);
+      // 抽選値が実効成長率（100未満なので端数＝成長率）未満なら成長する
+      assert.equal(detailed.grown[id], roll < rates[id]);
+    }
+  });
+
+  it("part 3 removes the minimum guarantee", () => {
+    assert.equal(guaranteedStatCount("ムウ"), 2);
+    assert.equal(guaranteedStatCount("ムウ", true), 0);
+    assert.equal(guaranteedStatCount("イシュマール"), 0);
+    assert.equal(guaranteedStatCount("イシュマール", true), 0);
   });
 });
