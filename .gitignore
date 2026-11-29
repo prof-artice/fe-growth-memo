@@ -10,3 +10,10 @@ artifacts
 .env.*
 *.log
 dist
+
+# Android signing keys and build outputs (never commit keys)
+*.keystore
+*.jks
+*.p12
+/android/fe-growth-memo.apk
+/android/fe-growth-memo.apk.idsig

@@ -77,12 +77,30 @@ ANDROID_SDK_ROOT=/path/to/android-sdk sh android/build.sh
 2. アイコン（`public/__grok/icon-180.png`）を `android/res/mipmap-xxhdpi/ic_launcher.png` にコピー
 3. `aapt2` でリソースのコンパイルとリンク（assets を同梱）
 4. `android/src/jp/fe/growthmemo/MainActivity.java` を `javac` でコンパイルし、`d8` で dex 化して APK に追加
-5. `zipalign` のあと、`android/debug.keystore` で署名し、`apksigner verify` で検証
+5. `zipalign` のあと、環境変数で渡された署名鍵で署名し、`apksigner verify` で検証
 
 ### 署名について
 
-- 署名鍵は `android/debug.keystore`（ストアパスワード／鍵パスワードともに `android`、エイリアス `androiddebugkey`）です。無い場合は build.sh が自動生成します。
+- 署名鍵はリポジトリに含めません。ビルド時に環境変数 `KEYSTORE_FILE`（キーストアへのパス）、`KEYSTORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD` で渡します。未設定の場合はエラーで停止します。
+- ローカルで署名してビルドする例：
+
+```sh
+KEYSTORE_FILE=/path/to/keystore.p12 KEYSTORE_PASSWORD=... KEY_ALIAS=... KEY_PASSWORD=... \
+  VERSION_CODE=905 VERSION_NAME=0.9.5 \
+  ANDROID_SDK_ROOT=/path/to/android-sdk sh android/build.sh
+```
+
+- バージョンは環境変数 `VERSION_CODE` / `VERSION_NAME` で指定します（未指定時は `1` / `dev`）。
 - 同じ鍵で署名した APK は、インストール済みの旧バージョンへ上書きインストールできます。鍵を作り直すと署名が変わり、上書きできなくなるため、その場合は旧アプリをアンインストールしてから入れてください。
+- 鍵ファイルとパスワードを失うと更新版を出せなくなります。必ずリポジトリ外にバックアップしてください。
+
+## リリース手順（GitHub Actions）
+
+公式リリースは GitHub Actions で作成します。署名鍵はリポジトリの Secrets（`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`）に登録されています。
+
+1. GitHub の Actions タブで「Release APK」ワークフローを開く
+2. 「Run workflow」からバージョン（例：`0.9.5`）を入力して実行する
+3. ビルド・署名が自動で行われ、`v<バージョン>` のリリースが APK 付きで作成されます
 
 ## ライセンス
 
