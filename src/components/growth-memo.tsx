@@ -55,6 +55,7 @@ import {
   parseSeed,
   predictGrowth,
   rechainedAfterSkip,
+  seedFromPrevious,
   skipSeedAt,
   stepSeed,
   type ClassRecommendation,
@@ -1242,6 +1243,7 @@ export function GrowthMemo() {
   const predicted = predictGrowth(focusSeed, state.active, focusClassName, focusOptions);
   const focusRates = effectiveGrowthRates(state.active, focusClassName, focusOptions);
   const focusSeedValue = parseSeed(focusSeed);
+  const prevSeedForFocus = editing === null ? null : seedFromPrevious(levels, editing);
   const nextSeedText = focusSeedValue === null ? undefined : formatSeed(stepSeed(focusSeedValue));
   const currentRecs = classRecommendations(focusSeed, state.active, activeClass.name, focusLevel.after, activeClassMount);
   const nextRecs = classRecommendations(nextSeedText, state.active, activeClass.name, focusLevel.after + 1, activeClassMount);
@@ -1298,6 +1300,22 @@ export function GrowthMemo() {
       nextRows[editing] ?? draft,
     );
     setSeedPadOpen(false);
+  }
+
+  function fillSeedFromPrevious() {
+    if (editing === null) {
+      if (!autoSeed || draft.seed) return;
+      setDraft((current) => ({ ...current, seed: autoSeed }));
+      return;
+    }
+    if (levels[editing]?.seed || !prevSeedForFocus) return;
+    const nextRows = applySeedAt(levels, editing, prevSeedForFocus);
+    remember(
+      `${editing + 1}回目のSeedを前シードから自動計算しました`,
+      { ...state, records: { ...state.records, [state.active]: nextRows } },
+      editing,
+      nextRows[editing] ?? draft,
+    );
   }
 
   function skipSeed() {
@@ -1819,14 +1837,24 @@ export function GrowthMemo() {
           <p className="mt-1 text-xs text-muted">
             Seedを入力すると、その回から自動で進みます。修正すると、それ以降の回のSeedを再計算します。
           </p>
-          <button
-            type="button"
-            onClick={skipSeed}
-            disabled={focusSeedValue === null}
-            className="mt-2 h-11 w-full rounded-xl border border-border bg-surface-2 text-sm font-bold text-fg disabled:cursor-not-allowed disabled:text-muted"
-          >
-            Seedを1つ飛ばす
-          </button>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={skipSeed}
+              disabled={focusSeedValue === null}
+              className="h-11 rounded-xl border border-border bg-surface-2 text-sm font-bold text-fg disabled:cursor-not-allowed disabled:text-muted"
+            >
+              Seedを1つ飛ばす
+            </button>
+            <button
+              type="button"
+              onClick={fillSeedFromPrevious}
+              disabled={editing === null ? !autoSeed || !!draft.seed : !!levels[editing]?.seed || !prevSeedForFocus}
+              className="h-11 rounded-xl border border-border bg-surface-2 text-sm font-bold text-fg disabled:cursor-not-allowed disabled:text-muted"
+            >
+              前シードから自動計算
+            </button>
+          </div>
           <p className="mt-1 text-xs text-muted">
             記録は残したまま、この回のSeedを飛ばして以降のSeedを1つずつ前へずらします。
           </p>
