@@ -55,12 +55,11 @@ jobs:
 
       - name: Build and sign APK
         env:
-          ANDROID_SDK_ROOT: ${{ env.ANDROID_HOME }}
           KEYSTORE_FILE: ${{ runner.temp }}/release.keystore
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: sh android/build.sh
+        run: ANDROID_SDK_ROOT="$ANDROID_HOME" sh android/build.sh
 
       - name: Create release
         env:
