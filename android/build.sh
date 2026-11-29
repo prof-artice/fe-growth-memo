@@ -19,6 +19,8 @@ cp "$root/public/__grok/icon-180.png" "$root/android/res/mipmap-xxhdpi/ic_launch
   -A "$root/android/assets" \
   --min-sdk-version 24 \
   --target-sdk-version 35 \
+  --version-code "${VERSION_CODE:-1}" \
+  --version-name "${VERSION_NAME:-dev}" \
   "$work/compiled.zip"
 
 mkdir -p "$work/classes"
@@ -32,12 +34,13 @@ with zipfile.ZipFile(apk, "a") as z:
 PY
 "$bt/zipalign" -f -p 4 "$work/unsigned.apk" "$work/aligned.apk"
 
-if [ ! -f "$root/android/debug.keystore" ]; then
-  keytool -genkeypair -keystore "$root/android/debug.keystore" -storepass android -keypass android \
-    -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
-    -dname "CN=FE Growth Memo, OU=App, O=Local, C=JP"
+# Signing key is supplied from outside the repository (GitHub Secrets in CI).
+# Required env: KEYSTORE_FILE, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD
+if [ -z "${KEYSTORE_FILE:-}" ] || [ -z "${KEYSTORE_PASSWORD:-}" ] || [ -z "${KEY_ALIAS:-}" ] || [ -z "${KEY_PASSWORD:-}" ]; then
+  echo "error: KEYSTORE_FILE, KEYSTORE_PASSWORD, KEY_ALIAS and KEY_PASSWORD must be set to sign the APK" >&2
+  exit 1
 fi
-"$bt/apksigner" sign --ks "$root/android/debug.keystore" --ks-pass pass:android --key-pass pass:android \
+"$bt/apksigner" sign --ks "$KEYSTORE_FILE" --ks-pass pass:"$KEYSTORE_PASSWORD" --ks-key-alias "$KEY_ALIAS" --key-pass pass:"$KEY_PASSWORD" \
   --out "$root/android/fe-growth-memo.apk" "$work/aligned.apk"
 "$bt/apksigner" verify --verbose "$root/android/fe-growth-memo.apk"
 echo "built $root/android/fe-growth-memo.apk"
