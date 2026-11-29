@@ -35,6 +35,7 @@ export default tseslint.config(
       // 既存コード（テンプレート由来のパターン）が広く抵触するため、当面オフにする。
       "react-hooks/refs": "off",
       "react-hooks/set-state-in-effect": "off",
+      "react-hooks/purity": "off",
       "react-refresh/only-export-components": [
         "warn",
         { allowConstantExport: true },

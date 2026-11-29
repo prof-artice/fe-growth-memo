@@ -55,8 +55,14 @@ import {
   parseSeed,
   predictGrowth,
   predictGrowthDetailed,
+  prepareObservations,
   rechainedAfterSkip,
   removeSeedAt,
+  scanSeedCandidates,
+  SEED_SEARCH_SPACE,
+  SEED_STAT_ORDER,
+  guaranteedStatCount,
+  type SeedObservation,
   seedFromPrevious,
   skipSeedAt,
   stepSeed,
@@ -299,6 +305,13 @@ function LevelAfterField({
 
 function afterOf(save: SaveState, name = save.active): number {
   return clampAfterLevel(save.bases[name] ?? DEFAULT_AFTER_LEVEL);
+}
+
+function formatEta(remainingMs: number): string {
+  const seconds = Math.max(0, Math.round(remainingMs / 1000));
+  if (seconds >= 3600) return `${Math.floor(seconds / 3600)}時間${Math.floor((seconds % 3600) / 60)}分`;
+  if (seconds >= 60) return `${Math.floor(seconds / 60)}分${seconds % 60}秒`;
+  return `${seconds}秒`;
 }
 
 function isIosBrowser() {
@@ -720,6 +733,13 @@ export function GrowthMemo() {
   const [missStat, setMissStat] = useState<StatId>("hp");
   const [statNames, setStatNames] = useState<string[] | null>(null);
   const [closedNames, setClosedNames] = useState<string[] | null>(null);
+  const [seedSearchFrom, setSeedSearchFrom] = useState<string | null>(null);
+  const [seedSearchTo, setSeedSearchTo] = useState<string | null>(null);
+  const [seedSearchNote, setSeedSearchNote] = useState("");
+  const [seedSearchConfirm, setSeedSearchConfirm] = useState(false);
+  const [seedSearching, setSeedSearching] = useState(false);
+  const [seedSearchProgress, setSeedSearchProgress] = useState<{ scanned: number; elapsedMs: number; found: number } | null>(null);
+  const seedSearchCancelRef = useRef(false);
   const [sorting, setSorting] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [importNote, setImportNote] = useState("");
@@ -1360,6 +1380,99 @@ export function GrowthMemo() {
       { ...state, records: { ...state.records, [state.active]: nextRows } },
       editing,
       nextRows[editing] ?? draft,
+    );
+  }
+
+  function startSeedSearch(confirmed: boolean) {
+    if (seedSearching) return;
+    const fromLevel = Number(seedSearchFrom ?? String(afterLevel - 1));
+    const toLevel = Number(seedSearchTo ?? String(afterLevel + levels.length - 1));
+    const iStart = fromLevel - afterLevel + 1;
+    const iEnd = toLevel - afterLevel;
+    if (
+      !Number.isInteger(fromLevel) ||
+      !Number.isInteger(toLevel) ||
+      levels.length === 0 ||
+      iStart < 0 ||
+      iEnd > levels.length - 1 ||
+      iEnd < iStart
+    ) {
+      setSeedSearchNote("探索範囲が記録の範囲外です。記録のあるレベルの範囲で指定してください。");
+      return;
+    }
+    if (toLevel - fromLevel < 3 && !confirmed) {
+      setSeedSearchConfirm(true);
+      return;
+    }
+    setSeedSearchConfirm(false);
+    const target = guaranteedStatCount(state.active, state.part3 === true);
+    const observations: SeedObservation[] = [];
+    for (let j = iStart; j <= iEnd; j++) {
+      const row = levels[j];
+      if (!row) return;
+      const rates = effectiveGrowthRates(state.active, row.className ?? "平民", {
+        mount: mountOfRow(row),
+        level: levelEnds(afterLevel, j).after,
+      });
+      if (!rates || target === null) {
+        setSeedSearchNote("このキャラの予測データがないため、Seedを探索できません。");
+        return;
+      }
+      let grownMask = 0;
+      SEED_STAT_ORDER.forEach((id, i) => {
+        if (row[id]) grownMask |= 1 << i;
+      });
+      observations.push({
+        ratesInOrder: SEED_STAT_ORDER.map((id) => rates[id]),
+        target,
+        grownMask,
+      });
+    }
+    void runSeedScan(prepareObservations(observations), iStart);
+  }
+
+  async function runSeedScan(prepared: ReturnType<typeof prepareObservations>, iStart: number) {
+    setSeedSearching(true);
+    setSeedSearchNote("");
+    seedSearchCancelRef.current = false;
+    const found: number[] = [];
+    let pos = 0;
+    const startedAt = performance.now();
+    const CHUNK = 1 << 20;
+    while (pos < SEED_SEARCH_SPACE) {
+      if (seedSearchCancelRef.current) {
+        setSeedSearching(false);
+        setSeedSearchProgress(null);
+        setSeedSearchNote("探索を中断しました。");
+        return;
+      }
+      const end = Math.min(SEED_SEARCH_SPACE, pos + CHUNK);
+      found.push(...scanSeedCandidates(prepared, pos, end, 100 - found.length));
+      pos = end;
+      setSeedSearchProgress({ scanned: pos, elapsedMs: performance.now() - startedAt, found: found.length });
+      if (found.length >= 100) break;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    setSeedSearching(false);
+    setSeedSearchProgress(null);
+    if (found.length === 0) {
+      setSeedSearchNote(
+        "Seedが見つかりませんでした。範囲や記録内容を確認してください（蓄積成長や、能力上限に達したレベルが含まれると特定できません）。",
+      );
+      return;
+    }
+    const first = found[0] ?? 0;
+    const nextRows = applySeedAt(levels, iStart, formatSeed(first));
+    remember(
+      "Seedを特定し、対象の回以降へ反映しました",
+      { ...state, records: { ...state.records, [state.active]: nextRows } },
+      editing,
+      draft,
+    );
+    setSeedSearchNote(
+      found.length > 1
+        ? `Seedを特定しました（候補 ${found.length} 件のうち先頭の ${formatSeed(first)} を反映しました）。`
+        : `Seedを特定しました（${formatSeed(first)}）。対象の回以降のSeedを上書きしています。`,
     );
   }
 
@@ -2300,6 +2413,87 @@ export function GrowthMemo() {
           label={(name) => `${state.records[name]?.length ?? 0}回`}
           onPick={openExtracted}
         />
+
+        <h3 className="mt-5 text-sm font-medium text-fg">成長Seed特定</h3>
+        <p className="mt-1 text-xs text-muted">
+          記録した成長の並びから、その区間の開始Seedを全件探索で特定します。端末のスペックに応じて時間がかかります（全件で数分〜数十分かかる場合があります）。
+        </p>
+        <div className="mt-2 flex items-center gap-2">
+          <div className="flex h-12 min-w-0 flex-1 items-center gap-1 rounded-full border border-border bg-surface px-3 text-sm text-fg">
+            <input
+              type="text"
+              inputMode="numeric"
+              autoComplete="off"
+              aria-label="探索開始レベル"
+              value={seedSearchFrom ?? String(afterLevel - 1)}
+              onChange={(event) => setSeedSearchFrom(event.target.value.replace(/\D/g, "").slice(0, 3))}
+              className="h-11 w-11 rounded-lg border border-border bg-surface-2 text-center text-base font-bold tabular-nums text-fg outline-none"
+            />
+            <span className="shrink-0">レベルから</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              autoComplete="off"
+              aria-label="探索終了レベル"
+              value={seedSearchTo ?? String(afterLevel + levels.length - 1)}
+              onChange={(event) => setSeedSearchTo(event.target.value.replace(/\D/g, "").slice(0, 3))}
+              className="h-11 w-11 rounded-lg border border-border bg-surface-2 text-center text-base font-bold tabular-nums text-fg outline-none"
+            />
+            <span className="shrink-0">レベルまで</span>
+          </div>
+          {seedSearching ? (
+            <button
+              type="button"
+              onClick={() => {
+                seedSearchCancelRef.current = true;
+              }}
+              className="h-12 shrink-0 rounded-full bg-primary px-4 text-sm font-bold text-primary-fg"
+            >
+              中断
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => startSeedSearch(false)}
+              className="h-12 shrink-0 rounded-full bg-primary px-4 text-sm font-bold text-primary-fg"
+            >
+              探索
+            </button>
+          )}
+        </div>
+        {seedSearchConfirm ? (
+          <div className="mt-2 rounded-xl border border-border bg-surface-2 p-3">
+            <p className="text-xs text-fg">
+              記録が3レベル分未満です。記録が少ない場合は特定できない場合があります。このまま探索しますか？
+            </p>
+            <div className="mt-2 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setSeedSearchConfirm(false)}
+                className="h-10 flex-1 rounded-xl border border-border bg-surface text-xs font-bold text-fg"
+              >
+                やめる
+              </button>
+              <button
+                type="button"
+                onClick={() => startSeedSearch(true)}
+                className="h-10 flex-1 rounded-xl bg-primary text-xs font-bold text-primary-fg"
+              >
+                このまま探索
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {seedSearching && seedSearchProgress ? (
+          <p className="mt-2 text-xs text-muted" aria-live="polite">
+            探索中… {((seedSearchProgress.scanned / SEED_SEARCH_SPACE) * 100).toFixed(1)}%（候補 {seedSearchProgress.found}{" "}
+            件）
+            {seedSearchProgress.scanned > 0
+              ? `／残り約${formatEta(seedSearchProgress.elapsedMs * (SEED_SEARCH_SPACE - seedSearchProgress.scanned) / seedSearchProgress.scanned)}`
+              : ""}
+          </p>
+        ) : null}
+        {seedSearchNote ? <p className="mt-2 text-xs text-muted">{seedSearchNote}</p> : null}
       </section>
       <section className="mt-8" aria-label="画面の点灯">
         <label className="flex h-12 items-center gap-2 rounded-full border border-border bg-surface px-3 text-sm text-fg">
