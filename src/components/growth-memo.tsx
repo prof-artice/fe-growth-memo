@@ -54,6 +54,7 @@ import {
   nextRecordSeed,
   parseSeed,
   predictGrowth,
+  predictGrowthDetailed,
   rechainedAfterSkip,
   removeSeedAt,
   seedFromPrevious,
@@ -90,6 +91,7 @@ type SaveState = {
   stats: Record<string, Partial<Record<StatId, number>>>;
   classes: Record<string, string>;
   mounts: Record<string, MountSelection>;
+  part3?: boolean;
 };
 
 type UndoSnap = {
@@ -180,6 +182,7 @@ function loadSave(): SaveState {
       stats,
       classes,
       mounts,
+      part3: parsed.part3 === true,
     };
   } catch {
     return INITIAL;
@@ -723,6 +726,11 @@ export function GrowthMemo() {
   const [statDraft, setStatDraft] = useState<Partial<Record<StatId, string>>>({});
   const [pickingClass, setPickingClass] = useState(false);
   const [seedPadOpen, setSeedPadOpen] = useState(false);
+  const [showSeedValues, setShowSeedValues] = useState(false);
+  const [nextSeedCleared, setNextSeedCleared] = useState(false);
+  useEffect(() => {
+    setNextSeedCleared(false);
+  }, [editing, state.active]);
   const [seedDraft, setSeedDraft] = useState("");
   const [pickingAnimal, setPickingAnimal] = useState(false);
   const [recList, setRecList] = useState<{ timing: "now" | "next"; items: ClassRecommendation[] } | null>(null);
@@ -917,13 +925,14 @@ export function GrowthMemo() {
   }
 
   function recordLevel() {
-    const seed = draft.seed ?? nextRecordSeed(levels) ?? undefined;
+    const seed = draft.seed ?? (nextSeedCleared ? undefined : nextRecordSeed(levels) ?? undefined);
     const mountSnapshot = focusMount ? { animal: focusMount.animal, affection: focusMount.affection } : undefined;
     const rowToSave: Growth = { ...draft, className: activeClass.name, ...(seed ? { seed } : {}) };
     if (mountSnapshot) rowToSave.mount = mountSnapshot;
     else delete rowToSave.mount;
     const nextRows = [...levels, rowToSave];
     const marked = levelLabel(afterOf(state), nextRows.length - 1);
+    setNextSeedCleared(false);
     remember(
       `${marked}を記録しました`,
       { ...state, records: { ...state.records, [state.active]: nextRows } },
@@ -1054,7 +1063,7 @@ export function GrowthMemo() {
         setDraft((current) => ({ ...current, confirmed: false }));
         return;
       }
-      const seed = draft.seed ?? nextRecordSeed(levels) ?? undefined;
+      const seed = draft.seed ?? (nextSeedCleared ? undefined : nextRecordSeed(levels) ?? undefined);
       const mountSnapshot = focusMount ? { animal: focusMount.animal, affection: focusMount.affection } : undefined;
       const saved: Growth = {
         ...draft,
@@ -1215,7 +1224,7 @@ export function GrowthMemo() {
   const focusLevel = levelEnds(afterLevel, focusIndex);
   const draftingFirst = levels.length === 0;
   const activeClass = classInfo(state.classes[state.active]);
-  const autoSeed = editing === null ? nextRecordSeed(levels) : null;
+  const autoSeed = editing === null && !nextSeedCleared ? nextRecordSeed(levels) : null;
   const focusSeed = editing === null ? (draft.seed ?? autoSeed ?? undefined) : levels[editing]?.seed;
   const focusSeedIsAuto = editing === null && !draft.seed && !!autoSeed;
   const activeMount = state.mounts[state.active] ?? null;
@@ -1241,7 +1250,12 @@ export function GrowthMemo() {
   const focusClassAnimal = CLASS_ANIMAL[focusClassName] ?? null;
   const mountBlockAnimal = editing === null ? classAnimal : focusClassAnimal;
   const displayMount = editing === null ? activeClassMount : focusRow ? mountOfRow(focusRow) : null;
-  const predicted = predictGrowth(focusSeed, state.active, focusClassName, focusOptions);
+  const predictedDetail = predictGrowthDetailed(focusSeed, state.active, focusClassName, {
+    ...focusOptions,
+    part3: state.part3 === true,
+  });
+  const predicted = predictedDetail ? predictedDetail.grown : null;
+  const predictedRolls = predictedDetail ? predictedDetail.rolls : null;
   const focusRates = effectiveGrowthRates(state.active, focusClassName, focusOptions);
   const focusSeedValue = parseSeed(focusSeed);
   const prevSeedForFocus = editing === null ? null : seedFromPrevious(levels, editing);
@@ -1250,7 +1264,7 @@ export function GrowthMemo() {
   const nextRecs = classRecommendations(nextSeedText, state.active, activeClass.name, focusLevel.after + 1, activeClassMount);
   const currentCount = grownStatCount(predicted);
   const nextCount = grownStatCount(
-    predictGrowth(nextSeedText, state.active, activeClass.name, { mount: activeClassMount, level: focusLevel.after + 1 }),
+    predictGrowth(nextSeedText, state.active, activeClass.name, { mount: activeClassMount, level: focusLevel.after + 1, part3: state.part3 === true }),
   );
 
   function setMount(next: MountSelection | null) {
@@ -1321,16 +1335,26 @@ export function GrowthMemo() {
 
   function deleteSeed() {
     if (editing === null) {
-      if (!draft.seed) return;
+      if (!draft.seed && !autoSeed) return;
       setDraft((current) => {
         const next = { ...current };
         delete next.seed;
         return next;
       });
+      setNextSeedCleared(true);
       return;
     }
     if (!levels[editing]?.seed) return;
     const nextRows = removeSeedAt(levels, editing);
+    // 最新記録のSeedを消したら、その先（次の新規記録）のSeed情報も消す
+    if (editing === levels.length - 1) {
+      setDraft((current) => {
+        const next = { ...current };
+        delete next.seed;
+        return next;
+      });
+      setNextSeedCleared(true);
+    }
     remember(
       `${editing + 1}回目のSeedを削除しました`,
       { ...state, records: { ...state.records, [state.active]: nextRows } },
@@ -1401,6 +1425,7 @@ export function GrowthMemo() {
     if (!stat) return null;
     const on = activeRow[stat.id];
     const expected = predicted?.[stat.id] === true;
+    const roll = showSeedValues ? (predictedRolls?.[stat.id] ?? null) : null;
     return (
       <button
         key={id}
@@ -1418,7 +1443,12 @@ export function GrowthMemo() {
       >
         <span className={"text-center text-sm font-bold leading-tight " + (expected && !on ? "text-predict" : "")}>
           {stat.label}
-          {focusRates ? <span className="text-xs">({focusRates[stat.id]}%)</span> : null}
+          {focusRates ? (
+            <span className="text-xs">
+              ({roll !== null ? `${roll} / ` : ""}
+              {focusRates[stat.id]}%)
+            </span>
+          ) : null}
           {expected ? (
             <span className="ml-1 inline-block size-1.5 rounded-full bg-predict align-middle" aria-hidden="true" />
           ) : null}
@@ -1794,7 +1824,18 @@ export function GrowthMemo() {
         </div>
         <div className="mt-3">
           <div className="flex items-center justify-between gap-2">
-            <p className="text-xs text-muted">Seed（成長予測）</p>
+            <p className="flex items-center gap-2 text-xs text-muted">
+              Seed（成長予測）
+              <label className="flex cursor-pointer items-center gap-1 font-bold text-fg">
+                <input
+                  type="checkbox"
+                  checked={state.part3 === true}
+                  onChange={(event) => setState((current) => ({ ...current, part3: event.target.checked }))}
+                  className="size-4 shrink-0 accent-emerald-500"
+                />
+                第三部
+              </label>
+            </p>
             {focusSeed ? (
               predicted ? (
                 <p className="text-xs font-bold text-predict">予測を表示中</p>
@@ -1876,14 +1917,25 @@ export function GrowthMemo() {
               前シードから自動計算
             </button>
           </div>
-          <button
-            type="button"
-            onClick={deleteSeed}
-            disabled={editing === null ? !draft.seed : !levels[editing]?.seed}
-            className="mt-2 h-10 w-full rounded-xl border border-border bg-surface-2 text-xs font-bold text-fg disabled:cursor-not-allowed disabled:text-muted"
-          >
-            Seedを削除
-          </button>
+          <div className="mt-2 flex items-stretch gap-2">
+            <label className="flex h-10 flex-1 cursor-pointer items-center gap-2 rounded-xl border border-border bg-surface-2 px-3 text-xs font-bold text-fg">
+              <input
+                type="checkbox"
+                checked={showSeedValues}
+                onChange={(event) => setShowSeedValues(event.target.checked)}
+                className="size-4 shrink-0 accent-emerald-500"
+              />
+              Seed成長値を表示
+            </label>
+            <button
+              type="button"
+              onClick={deleteSeed}
+              disabled={editing === null ? !draft.seed && !autoSeed : !levels[editing]?.seed}
+              className="h-10 flex-1 rounded-xl border border-border bg-surface-2 text-xs font-bold text-fg disabled:cursor-not-allowed disabled:text-muted"
+            >
+              Seedを削除
+            </button>
+          </div>
           <p className="mt-1 text-xs text-muted">
             記録は残したまま、この回のSeedを飛ばして以降のSeedを1つずつ前へずらします。
           </p>
@@ -2092,7 +2144,7 @@ export function GrowthMemo() {
                           aria-label={`${marked} ${row.confirmed ? "確定済み" : "未確定"} ${grewLabel(row)}`}
                           className="flex min-h-11 flex-1 items-center"
                         >
-                          <GrowthDots row={row} predicted={predictGrowth(row.seed, state.active, row.className ?? "平民", { mount: mountOfRow(row), level: levelEnds(afterLevel, index).after })} />
+                          <GrowthDots row={row} predicted={predictGrowth(row.seed, state.active, row.className ?? "平民", { mount: mountOfRow(row), level: levelEnds(afterLevel, index).after, part3: state.part3 === true })} />
                         </button>
                       </div>
                     </li>
@@ -2124,7 +2176,7 @@ export function GrowthMemo() {
                           </span>
                         ) : null}
                       </span>
-                      <GrowthDots row={row} predicted={predictGrowth(row.seed, state.active, row.className ?? "平民", { mount: mountOfRow(row), level: levelEnds(afterLevel, index).after })} />
+                      <GrowthDots row={row} predicted={predictGrowth(row.seed, state.active, row.className ?? "平民", { mount: mountOfRow(row), level: levelEnds(afterLevel, index).after, part3: state.part3 === true })} />
                     </button>
                   </li>
                 );

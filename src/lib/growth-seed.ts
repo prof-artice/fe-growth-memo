@@ -1,3 +1,67 @@
+export function rollLevelUp(
+  seed: number,
+  ratesInOrder: number[],
+  targetStatCount: number,
+): { gains: number[]; nextSeed: number } {
+  const { gains, nextSeed } = rollLevelUpDetailed(seed, ratesInOrder, targetStatCount);
+  return { gains, nextSeed };
+}
+
+/**
+ * rollLevelUp に加えて、各能力の抽選値（0〜99、その Seed で引いた百分率）も返す。
+ * 抽選しなかった能力（端数なし・補完で上がった能力）は null。
+ */
+export function rollLevelUpDetailed(
+  seed: number,
+  ratesInOrder: number[],
+  targetStatCount: number,
+): { gains: number[]; nextSeed: number; rolls: (number | null)[] } {
+  const nextSeed = stepSeed(seed);
+  const eligible = ratesInOrder.map((rate) => Math.max(0, rate));
+  const guaranteedMask = eligible.reduce(
+    (mask, rate, i) => (rate >= 100 ? mask | (1 << i) : mask),
+    0,
+  );
+  const draws = eligible
+    .map((rate, i) => ({ index: i, bit: 1 << i, remainder: rate % 100, weight: rate * 100 }))
+    .filter((draw) => draw.remainder > 0);
+  const eligibleCount = eligible.filter((rate) => rate > 0).length;
+  const target = Math.min(targetStatCount, eligibleCount);
+
+  const rng = initRng(seed);
+  let bonusMask = 0;
+  let grown = 0;
+  let rolls: (number | null)[] = eligible.map(() => null);
+  for (let attempt = 0; attempt < 4; attempt++) {
+    bonusMask = 0;
+    const attemptRolls: (number | null)[] = eligible.map(() => null);
+    for (const draw of draws) {
+      const value = next31(rng) % 1_000_000;
+      attemptRolls[draw.index] = Math.floor(value / 10_000);
+      if (value < draw.remainder * 10_000) bonusMask |= draw.bit;
+    }
+    rolls = attemptRolls;
+    grown = popcount(guaranteedMask | bonusMask);
+    if (grown >= Math.max(1, target)) break;
+  }
+  while (grown < target) {
+    const candidates = draws.filter((draw) => !((guaranteedMask | bonusMask) & draw.bit));
+    const totalWeight = candidates.reduce((sum, draw) => sum + draw.weight, 0);
+    if (totalWeight <= 0) break;
+    let ticket = next31(rng) % totalWeight;
+    for (const draw of candidates) {
+      if (ticket < draw.weight) {
+        bonusMask |= draw.bit;
+        grown += 1;
+        break;
+      }
+      ticket -= draw.weight;
+    }
+  }
+  const gains = eligible.map((rate, i) => Math.floor(rate / 100) + ((bonusMask >> i) & 1 ? 1 : 0));
+  return { gains, nextSeed, rolls };
+}
+
 /**
  * 成長Seed（FEFWRNGSolver v1.2.2 の GrowthRandom / GrowthRoll / RandomLevelUp を移植）。
  *
@@ -97,57 +161,11 @@ function popcount(value: number): number {
  * 内部順の実効成長率9個から、1レベル分の上昇量（内部順）と次の Seed を返す。
  * 元実装のキャップ判定は、呼び出し側で上限なし（全能力が対象）として渡す。
  */
-export function rollLevelUp(
-  seed: number,
-  ratesInOrder: number[],
-  targetStatCount: number,
-): { gains: number[]; nextSeed: number } {
-  const nextSeed = stepSeed(seed);
-  const eligible = ratesInOrder.map((rate) => Math.max(0, rate));
-  const guaranteedMask = eligible.reduce(
-    (mask, rate, i) => (rate >= 100 ? mask | (1 << i) : mask),
-    0,
-  );
-  const draws = eligible
-    .map((rate, i) => ({ bit: 1 << i, remainder: rate % 100, weight: rate * 100 }))
-    .filter((draw) => draw.remainder > 0);
-  const eligibleCount = eligible.filter((rate) => rate > 0).length;
-  const target = Math.min(targetStatCount, eligibleCount);
-
-  const rng = initRng(seed);
-  let bonusMask = 0;
-  let grown = 0;
-  for (let attempt = 0; attempt < 4; attempt++) {
-    bonusMask = 0;
-    for (const draw of draws) {
-      if (next31(rng) % 1_000_000 < draw.remainder * 10_000) bonusMask |= draw.bit;
-    }
-    grown = popcount(guaranteedMask | bonusMask);
-    if (grown >= Math.max(1, target)) break;
-  }
-  while (grown < target) {
-    const candidates = draws.filter((draw) => !((guaranteedMask | bonusMask) & draw.bit));
-    const totalWeight = candidates.reduce((sum, draw) => sum + draw.weight, 0);
-    if (totalWeight <= 0) break;
-    let ticket = next31(rng) % totalWeight;
-    for (const draw of candidates) {
-      if (ticket < draw.weight) {
-        bonusMask |= draw.bit;
-        grown += 1;
-        break;
-      }
-      ticket -= draw.weight;
-    }
-  }
-  const gains = eligible.map((rate, i) => Math.floor(rate / 100) + ((bonusMask >> i) & 1 ? 1 : 0));
-  return { gains, nextSeed };
-}
-
 /** 騎乗動物の選択（動物名と親密度0～5）。 */
 export type MountSelection = { animal: string; affection: number };
 
-/** 予測の追加条件。level はその記録の到達レベル（スキル補正の判定に使う）。 */
-export type PredictOptions = { mount?: MountSelection | null; level?: number };
+/** 予測の追加条件。level はその記録の到達レベル（スキル補正の判定に使う）。part3 は第三部（最低保証なし）。 */
+export type PredictOptions = { mount?: MountSelection | null; level?: number; part3?: boolean };
 
 const ZERO_RATES: GrowthRates = {
   hp: 0,
@@ -212,10 +230,11 @@ export function effectiveGrowthRates(
   return result;
 }
 
-/** 第3部より前の保証数。個人データが無いユニットは null。 */
-export function guaranteedStatCount(unitName: string): number | null {
+/** 最低保証数。第3部では全員0、第3部より前は原則2（一部ユニットは常時0）。個人データが無いユニットは null。 */
+export function guaranteedStatCount(unitName: string, part3 = false): number | null {
   const unit = UNIT_GROWTH[unitName];
   if (!unit) return null;
+  if (part3) return 0;
   return unit.guarantee ? 2 : 0;
 }
 
@@ -229,18 +248,31 @@ export function predictGrowth(
   className: string,
   options?: PredictOptions,
 ): Record<StatId, boolean> | null {
+  const detailed = predictGrowthDetailed(seedText, unitName, className, options);
+  return detailed ? detailed.grown : null;
+}
+
+/** predictGrowth に加えて、各能力の抽選値（0〜99、抽選なしは null）も返す。 */
+export function predictGrowthDetailed(
+  seedText: string | undefined,
+  unitName: string,
+  className: string,
+  options?: PredictOptions,
+): { grown: Record<StatId, boolean>; rolls: Record<StatId, number | null> } | null {
   const seed = parseSeed(seedText);
   if (seed === null) return null;
   const rates = effectiveGrowthRates(unitName, className, options);
-  const target = guaranteedStatCount(unitName);
+  const target = guaranteedStatCount(unitName, options?.part3 === true);
   if (!rates || target === null) return null;
   const ratesInOrder = SEED_STAT_ORDER.map((id) => rates[id]);
-  const { gains } = rollLevelUp(seed, ratesInOrder, target);
-  const result = {} as Record<StatId, boolean>;
+  const { gains, rolls } = rollLevelUpDetailed(seed, ratesInOrder, target);
+  const grown = {} as Record<StatId, boolean>;
+  const rollMap = {} as Record<StatId, number | null>;
   SEED_STAT_ORDER.forEach((id, i) => {
-    result[id] = (gains[i] ?? 0) > 0;
+    grown[id] = (gains[i] ?? 0) > 0;
+    rollMap[id] = rolls[i] ?? null;
   });
-  return result;
+  return { grown, rolls: rollMap };
 }
 
 /** 予測で上がる能力の数。 */
