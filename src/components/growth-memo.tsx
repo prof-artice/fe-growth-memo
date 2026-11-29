@@ -55,6 +55,7 @@ import {
   parseSeed,
   predictGrowth,
   rechainedAfterSkip,
+  removeSeedAt,
   seedFromPrevious,
   skipSeedAt,
   stepSeed,
@@ -1304,14 +1305,34 @@ export function GrowthMemo() {
 
   function fillSeedFromPrevious() {
     if (editing === null) {
-      if (!autoSeed || draft.seed) return;
+      if (!autoSeed) return;
       setDraft((current) => ({ ...current, seed: autoSeed }));
       return;
     }
-    if (levels[editing]?.seed || !prevSeedForFocus) return;
+    if (!prevSeedForFocus) return;
     const nextRows = applySeedAt(levels, editing, prevSeedForFocus);
     remember(
       `${editing + 1}回目のSeedを前シードから自動計算しました`,
+      { ...state, records: { ...state.records, [state.active]: nextRows } },
+      editing,
+      nextRows[editing] ?? draft,
+    );
+  }
+
+  function deleteSeed() {
+    if (editing === null) {
+      if (!draft.seed) return;
+      setDraft((current) => {
+        const next = { ...current };
+        delete next.seed;
+        return next;
+      });
+      return;
+    }
+    if (!levels[editing]?.seed) return;
+    const nextRows = removeSeedAt(levels, editing);
+    remember(
+      `${editing + 1}回目のSeedを削除しました`,
       { ...state, records: { ...state.records, [state.active]: nextRows } },
       editing,
       nextRows[editing] ?? draft,
@@ -1849,12 +1870,20 @@ export function GrowthMemo() {
             <button
               type="button"
               onClick={fillSeedFromPrevious}
-              disabled={editing === null ? !autoSeed || !!draft.seed : !!levels[editing]?.seed || !prevSeedForFocus}
+              disabled={editing === null ? !autoSeed : !prevSeedForFocus}
               className="h-11 rounded-xl border border-border bg-surface-2 text-sm font-bold text-fg disabled:cursor-not-allowed disabled:text-muted"
             >
               前シードから自動計算
             </button>
           </div>
+          <button
+            type="button"
+            onClick={deleteSeed}
+            disabled={editing === null ? !draft.seed : !levels[editing]?.seed}
+            className="mt-2 h-10 w-full rounded-xl border border-border bg-surface-2 text-xs font-bold text-fg disabled:cursor-not-allowed disabled:text-muted"
+          >
+            Seedを削除
+          </button>
           <p className="mt-1 text-xs text-muted">
             記録は残したまま、この回のSeedを飛ばして以降のSeedを1つずつ前へずらします。
           </p>

@@ -350,6 +350,17 @@ export function applyClassChange(rows: Growth[], editing: number, className: str
   });
 }
 
+/** index の回の Seed だけを削除する。以降の回の Seed はそのまま残す。 */
+export function removeSeedAt(rows: Growth[], index: number): Growth[] {
+  if (index < 0 || index >= rows.length) return rows;
+  return rows.map((row, i) => {
+    if (i !== index) return row;
+    const next = { ...row };
+    delete next.seed;
+    return next;
+  });
+}
+
 /**
  * 記録は残したまま、index の回の Seed だけを1つスキップする。
  * index の Seed を削除し、それ以降の Seed を1つずつ前へずらす
