@@ -14,7 +14,8 @@ import {
   nextRecordSeed,
   parseSeed,
   predictGrowth,
-  rechainedAfterSkip,
+  skippedRecord,
+  applyMountChange,
   removeSeedAt,
   rollLevelUp,
   seedFromPrevious,
@@ -141,15 +142,26 @@ describe("seed chaining on records", () => {
     assert.equal(next[2]?.seed, formatSeed(286067900));
   });
 
-  it("shifts seeds one step earlier after a skip", () => {
+  it("keeps following seeds as they are after a skip", () => {
     const s0 = formatSeed(0);
     const s1 = formatSeed(stepSeed(0));
     const s2 = formatSeed(stepSeed(stepSeed(0)));
     const rows = rowsWithSeeds([s0, s1, s2]);
-    const removed = rows[1];
-    const after = rechainedAfterSkip([rows[0]!, rows[2]!], removed, 1);
+    const after = skippedRecord(rows, 1);
+    assert.equal(after.length, 2);
     assert.equal(after[0]?.seed, s0);
-    assert.equal(after[1]?.seed, s1);
+    // スキップした回の Seed（s1）は飛ばされ、次の回は元の s2 のまま
+    assert.equal(after[1]?.seed, s2);
+  });
+
+  it("fixes the derived seed of the following record before a skip", () => {
+    const s0 = formatSeed(0);
+    const s1 = formatSeed(stepSeed(0));
+    const s2 = formatSeed(stepSeed(stepSeed(0)));
+    const rows = rowsWithSeeds([s0, s1, undefined]);
+    const after = skippedRecord(rows, 1);
+    assert.equal(after.length, 2);
+    assert.equal(after[1]?.seed, s2);
   });
 
   it("predicts grown stats for a stored seed", () => {
@@ -201,8 +213,8 @@ describe("class recommendations", () => {
     assert.equal(candidateClassNames(6).length, 6);
     assert.equal(candidateClassNames(20).length, 6);
     assert.equal(candidateClassNames(21).length, 18);
-    assert.equal(candidateClassNames(35).length, 18);
-    assert.equal(candidateClassNames(36).length, 35);
+    assert.equal(candidateClassNames(34).length, 18);
+    assert.equal(candidateClassNames(35).length, 35);
     assert.equal(candidateClassNames(45).length, 35);
     assert.equal(candidateClassNames(46).length, 51);
     assert.ok(!candidateClassNames(46).includes("ザ・ブレイド"));
@@ -340,6 +352,54 @@ describe("applyClassChange", () => {
     assert.deepEqual(
       changed.map((row) => row.mount),
       [undefined, { animal: "野生のペガサス", affection: 2 }, undefined],
+    );
+  });
+});
+
+describe("applyMountChange", () => {
+  it("propagates the mount to later unconfirmed records whose class can ride it", () => {
+    const rows: Growth[] = [
+      { ...emptyGrowth(), confirmed: true, className: "戦車兵", mount: { animal: "野生のペガサス", affection: 1 } },
+      { ...emptyGrowth(), className: "戦車兵" },
+      { ...emptyGrowth(), className: "戦車兵", mount: { animal: "黒馬", affection: 1 } },
+      { ...emptyGrowth(), className: "天翼兵", mount: { animal: "野生のペガサス", affection: 2 } },
+      { ...emptyGrowth(), confirmed: true, className: "戦車兵" },
+    ];
+    const changed = applyMountChange(rows, 1, { animal: "黒馬", affection: 3 });
+    assert.deepEqual(
+      changed.map((row) => row.mount),
+      [
+        { animal: "野生のペガサス", affection: 1 },
+        { animal: "黒馬", affection: 3 },
+        { animal: "黒馬", affection: 3 },
+        { animal: "野生のペガサス", affection: 2 },
+        undefined,
+      ],
+    );
+  });
+
+  it("removes mounts from later unconfirmed records when the mount is cleared", () => {
+    const rows: Growth[] = [
+      { ...emptyGrowth(), className: "戦車兵", mount: { animal: "黒馬", affection: 3 } },
+      { ...emptyGrowth(), className: "戦車兵", mount: { animal: "黒馬", affection: 5 } },
+      { ...emptyGrowth(), confirmed: true, className: "戦車兵", mount: { animal: "黒馬", affection: 5 } },
+    ];
+    const changed = applyMountChange(rows, 0, null);
+    assert.deepEqual(
+      changed.map((row) => row.mount),
+      [undefined, undefined, { animal: "黒馬", affection: 5 }],
+    );
+  });
+
+  it("changes only the edited record when it is confirmed", () => {
+    const rows: Growth[] = [
+      { ...emptyGrowth(), confirmed: true, className: "戦車兵" },
+      { ...emptyGrowth(), className: "戦車兵" },
+    ];
+    const changed = applyMountChange(rows, 0, { animal: "黒馬", affection: 2 });
+    assert.deepEqual(
+      changed.map((row) => row.mount),
+      [{ animal: "黒馬", affection: 2 }, undefined],
     );
   });
 });

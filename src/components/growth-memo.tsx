@@ -31,7 +31,6 @@ import {
   orderUnits,
   parseGrowthTable,
   sanitizeGrowth,
-  skipLevel,
   statBefore,
   statChangeLabel,
   applyConfirmed,
@@ -56,7 +55,8 @@ import {
   predictGrowth,
   predictGrowthDetailed,
   prepareObservations,
-  rechainedAfterSkip,
+  skippedRecord,
+  applyMountChange,
   removeSeedAt,
   scanSeedCandidates,
   SEED_SEARCH_SPACE,
@@ -75,6 +75,8 @@ const STORAGE_KEY = "fe-kai-growth-v1";
 const FOCUS_KEY = "fe-kai-growth-focus";
 const PIN_KEY = "fe-kai-growth-pin";
 const WAKE_KEY = "fe-kai-wake-seconds";
+/** リリースビルド時に build.sh が実際のバージョンへ置き換えるプレースホルダ。 */
+const APP_VERSION = "__APP_VERSION__";
 
 function readWakeSeconds(): number | null {
   try {
@@ -1002,8 +1004,7 @@ export function GrowthMemo() {
   function skipSelected() {
     if (editing === null || levels[editing]?.confirmed) return;
     const removed = editing + 1;
-    const removedRow = levels[editing];
-    const nextRows = rechainedAfterSkip(skipLevel(levels, editing), removedRow, editing);
+    const nextRows = skippedRecord(levels, editing);
     remember(
       `${removed}回目を消し、以降を前へ詰めました`,
       { ...state, records: { ...state.records, [state.active]: nextRows } },
@@ -1333,18 +1334,8 @@ export function GrowthMemo() {
     let nextDraft = draft;
     if (editing !== null) {
       // 編集中は、その回に保存される動物も一緒に更新する（記録兵種に合う動物だけ）。
-      const rows = (state.records[state.active] ?? []).map((row, index) => {
-        if (index !== editing) return row;
-        const updated = { ...row };
-        const info = CLASS_ANIMAL[row.className ?? "平民"];
-        const animal = next ? animalByName(next.animal) : undefined;
-        if (next && info && animal && animal.type === info.type) {
-          updated.mount = { animal: next.animal, affection: next.affection };
-        } else {
-          delete updated.mount;
-        }
-        return updated;
-      });
+      // 未確定の回では、その回以降の未確定の回にも同じ変更を反映する。
+      const rows = applyMountChange(state.records[state.active] ?? [], editing, next);
       records = { ...state.records, [state.active]: rows };
       const updatedRow = rows[editing];
       if (updatedRow) nextDraft = { ...updatedRow };
@@ -1999,7 +1990,7 @@ export function GrowthMemo() {
                 disabled={levels[editing]?.confirmed === true}
                 className="h-12 rounded-xl border border-primary bg-primary font-bold text-primary-fg disabled:cursor-not-allowed disabled:border-border disabled:bg-surface-2 disabled:text-muted"
               >
-                この回をスキップ
+                この回をスキップ(資格試験)
               </button>
             </>
           )}
@@ -2634,6 +2625,9 @@ export function GrowthMemo() {
             : "このブラウザでは画面のロックを止められません。"}
         </p>
       </section>
+      <p className="mt-8 text-center text-xs text-muted">
+        FE成長メモ {APP_VERSION.startsWith("__") ? "dev" : `v${APP_VERSION}`}
+      </p>
       {sorting ? (
         <OrderPanel
           names={units.map((unit) => unit.name)}
