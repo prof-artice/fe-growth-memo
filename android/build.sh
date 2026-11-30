@@ -9,6 +9,7 @@ trap 'rm -rf "$work"' EXIT
 
 mkdir -p "$root/android/assets" "$root/android/res/mipmap-xxhdpi"
 cp "$root/public/fe-growth-offline.html" "$root/android/assets/index.html"
+sed -i "s/__APP_VERSION__/${VERSION_NAME:-dev}/g" "$root/android/assets/index.html"
 cp "$root/public/__grok/icon-180.png" "$root/android/res/mipmap-xxhdpi/ic_launcher.png"
 
 "$bt/aapt2" compile --dir "$root/android/res" -o "$work/compiled.zip"

@@ -283,7 +283,7 @@ export function grownStatCount(predicted: Record<StatId, boolean> | null): numbe
 
 /**
  * レベルに応じた転職候補の兵種名。
- * Lv1～5は平民のみ、Lv6～20は初級、Lv21～35は初級＋中級、
+ * Lv1～5は平民のみ、Lv6～20は初級、Lv21～34は初級＋中級、
  * Lv35～45は初級＋中級＋上級、Lv46～は最上級まで。神将級は候補にしない。
  */
 export function candidateClassNames(level: number): string[] {
@@ -291,7 +291,7 @@ export function candidateClassNames(level: number): string[] {
   const tiers =
     level <= 20
       ? ["初級"]
-      : level <= 35
+      : level <= 34
         ? ["初級", "中級"]
         : level <= 45
           ? ["初級", "中級", "上級"]
@@ -435,23 +435,51 @@ export function skipSeedAt(rows: Growth[], index: number): Growth[] {
 }
 
 /**
- * スキップ（index の記録を削除）した後の並びに合わせ、Seed を1つ前倒しする。
- * 削除位置より後ろの Seed は、削除した回の分だけ前にずらして再計算する。
- * 削除した回・その前の回どちらにも Seed が無い場合は何もしない。
+ * index の記録をスキップ（削除）する。Seed は詰め直さず、以降の回の Seed は
+ * そのまま残す（ゲーム内ではスキップした回の抽選も消費されているため）。
+ * 削除位置の次の回に Seed が保存されていない場合は、連鎖から導出できる値を
+ * 先に固定してから削除する（距離が変わって導出値がずれるのを防ぐ）。
  */
-export function rechainedAfterSkip(
-  rowsAfterSkip: Growth[],
-  removed: Growth | undefined,
-  index: number,
+export function skippedRecord(rows: Growth[], index: number): Growth[] {
+  if (index < 0 || index >= rows.length) return rows;
+  const next = rows.map((row) => ({ ...row }));
+  const following = next[index + 1];
+  if (following && !following.seed) {
+    const derived = seedFromPrevious(rows, index + 1);
+    if (derived) following.seed = derived;
+  }
+  next.splice(index, 1);
+  return next;
+}
+
+/**
+ * 編集中の回の騎乗動物の変更を記録へ反映する。
+ * 未確定の回なら、その回以降の未確定の回にも同じ動物を反映する
+ * （その回の兵種で乗れない動物は対象外で、元のまま残す）。
+ * 確定済みの回ならその回だけ。mount が null なら対象の回の動物を外す。
+ */
+export function applyMountChange(
+  rows: Growth[],
+  editing: number,
+  mount: MountSelection | null,
 ): Growth[] {
-  if (index < 0 || index >= rowsAfterSkip.length) return rowsAfterSkip;
-  const before = rowsAfterSkip[index - 1];
-  const beforeSeed = parseSeed(before?.seed);
-  if (beforeSeed !== null)
-    return applySeedAt(rowsAfterSkip, index, formatSeed(stepSeed(beforeSeed)));
-  const removedSeed = removed?.seed;
-  if (removedSeed) return applySeedAt(rowsAfterSkip, index, removedSeed);
-  return rowsAfterSkip;
+  const edited = rows[editing];
+  if (!edited) return rows;
+  const animal = mount ? animalByName(mount.animal) : undefined;
+  return rows.map((row, index) => {
+    const inScope = edited.confirmed ? index === editing : index >= editing && !row.confirmed;
+    if (!inScope) return row;
+    const next: Growth = { ...row };
+    if (!mount) {
+      delete next.mount;
+      return next;
+    }
+    const info = CLASS_ANIMAL[row.className ?? "平民"];
+    if (animal && info && animal.type === info.type) {
+      next.mount = { animal: mount.animal, affection: mount.affection };
+    }
+    return next;
+  });
 }
 
 /** Seed特定で探索する候補の総数（31ビット分）。 */
