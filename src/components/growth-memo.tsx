@@ -540,22 +540,41 @@ function RecommendationDialog({
         </p>
         <div className="mt-2 min-h-0 flex-1 overflow-y-auto px-3 pb-6">
           <div className="flex flex-col gap-2">
-            {items.map((item) => (
-              <button
-                key={item.className}
-                type="button"
-                onClick={() => onPick(item.className)}
-                className="rounded-xl bg-surface-2 px-3 py-2 text-left"
-              >
-                <span className="flex items-baseline justify-between gap-2">
-                  <span className="text-sm font-bold text-fg">{item.className}</span>
-                  <span className="text-sm font-bold text-predict">{item.count}種アップ</span>
-                </span>
-                <span className="mt-0.5 block text-xs text-muted">
-                  {STATS.filter((stat) => item.grown[stat.id]).map((stat) => stat.label).join("・")}
-                </span>
-              </button>
-            ))}
+            {items.map((item) => {
+              const multi = item.variants.length > 1;
+              const counts = item.variants.map((variant) => variant.count);
+              const minCount = Math.min(...counts);
+              const maxCount = Math.max(...counts);
+              return (
+                <button
+                  key={item.className}
+                  type="button"
+                  onClick={() => onPick(item.className)}
+                  className="rounded-xl bg-surface-2 px-3 py-2 text-left"
+                >
+                  <span className="flex items-baseline justify-between gap-2">
+                    <span className="text-sm font-bold text-fg">{item.className}</span>
+                    <span className="text-sm font-bold text-predict">
+                      {multi && minCount < maxCount ? `${minCount}〜${maxCount}種アップ` : `${item.count}種アップ`}
+                    </span>
+                  </span>
+                  {multi ? (
+                    item.variants.map((variant) => (
+                      <span key={variant.mount?.animal ?? "none"} className="mt-0.5 block text-xs text-muted">
+                        ({variant.mount ? `${variant.mount.animal}・${variant.mount.affection}` : "無し"}){" "}
+                        {STATS.filter((stat) => variant.grown[stat.id])
+                          .map((stat) => stat.label)
+                          .join("・")}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="mt-0.5 block text-xs text-muted">
+                      {STATS.filter((stat) => item.grown[stat.id]).map((stat) => stat.label).join("・")}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>
