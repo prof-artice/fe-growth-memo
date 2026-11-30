@@ -100,6 +100,7 @@ type SaveState = {
   classes: Record<string, string>;
   mounts: Record<string, MountSelection>;
   part3?: boolean;
+  notes?: Record<string, string>;
 };
 
 type UndoSnap = {
@@ -181,6 +182,12 @@ function loadSave(): SaveState {
         mounts[name] = { animal: entry.animal, affection };
       }
     }
+    const notes: Record<string, string> = {};
+    if (parsed.notes && typeof parsed.notes === "object") {
+      for (const [name, value] of Object.entries(parsed.notes)) {
+        if (typeof value === "string" && value.length > 0) notes[name] = value.slice(0, 2000);
+      }
+    }
     return {
       active: typeof parsed.active === "string" ? parsed.active : INITIAL.active,
       records,
@@ -191,6 +198,7 @@ function loadSave(): SaveState {
       classes,
       mounts,
       part3: parsed.part3 === true,
+      notes,
     };
   } catch {
     return INITIAL;
@@ -1998,6 +2006,28 @@ export function GrowthMemo() {
               ) : null}
             </div>
           ) : null}
+        </div>
+        <div className="mb-3">
+          <label className="text-xs text-muted" htmlFor="unit-note">
+            メモ（{state.active}）
+          </label>
+          <textarea
+            id="unit-note"
+            value={state.notes?.[state.active] ?? ""}
+            onChange={(event) => {
+              const text = event.target.value;
+              setState((current) => {
+                const notes = { ...(current.notes ?? {}) };
+                if (text) notes[current.active] = text;
+                else delete notes[current.active];
+                return { ...current, notes };
+              });
+            }}
+            rows={2}
+            maxLength={2000}
+            placeholder="育成方針などをメモできます"
+            className="mt-1 w-full rounded-xl border border-border bg-surface-2 px-3 py-2 text-sm text-fg"
+          />
         </div>
         <div className="grid grid-cols-2 gap-2">
           {STAT_INPUT_ROWS.flatMap((row) =>
