@@ -250,6 +250,33 @@ describe("class recommendations", () => {
   });
 });
 
+describe("class recommendations with priorities and mount sorting", () => {
+  it("sorts animal variants by grown count, most first", () => {
+    const recs = classRecommendations("6DF7DE06", "カイ", "平民", 6, null);
+    const camel = recs.find((rec) => rec.className === "飛駝兵");
+    assert.ok(camel);
+    assert.deepEqual(
+      camel.variants.map((variant) => [variant.mount?.animal ?? null, variant.count]),
+      [
+        [null, 3],
+        ["野生のオルニウス", 4],
+        ["マジニウス", 4],
+        ["白羽のオルニウス", 2],
+      ],
+    );
+  });
+
+  it("recommends a class that beats the current one on priority stats alone", () => {
+    const without = classRecommendations("538453DF", "カイ", "平民", 6, null);
+    assert.ok(!without.some((rec) => rec.className === "呪い師"));
+    const withPrio = classRecommendations("538453DF", "カイ", "平民", 6, null, ["res"]);
+    const shaman = withPrio.find((rec) => rec.className === "呪い師");
+    assert.ok(shaman);
+    assert.equal(shaman.maxCount, 2);
+    assert.equal(shaman.maxPriorityCount, 1);
+  });
+});
+
 describe("skipSeedAt", () => {
   it("removes one seed and shifts the following seeds forward", () => {
     const rows: Growth[] = [
