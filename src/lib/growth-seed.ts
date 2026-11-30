@@ -75,7 +75,7 @@ export function rollLevelUpDetailed(
  */
 import type { Growth, StatId } from "./growth.ts";
 import { CLASS_GROWTH, CLASS_TIER, UNIT_GROWTH, type GrowthRates } from "./growth-rates.ts";
-import { CLASS_ANIMAL, animalByName } from "./growth-animals.ts";
+import { CLASS_ANIMAL, animalByName, animalsOfType } from "./growth-animals.ts";
 
 /** RNG の内部順（0:HP 1:力 2:魔力 3:技 4:速さ 5:幸運 6:守備 7:魔防 8:魅力）。 */
 export const SEED_STAT_ORDER: StatId[] = [
@@ -299,15 +299,30 @@ export function candidateClassNames(level: number): string[] {
   return Object.keys(CLASS_GROWTH).filter((name) => tiers.includes(CLASS_TIER[name] ?? ""));
 }
 
-export type ClassRecommendation = {
-  className: string;
+export type RecommendationVariant = {
+  /** null は騎乗動物無し。動物ありは親密度5固定で計算する。 */
+  mount: MountSelection | null;
   grown: Record<StatId, boolean>;
   count: number;
 };
 
+export type ClassRecommendation = {
+  className: string;
+  /** 騎乗動物無しの場合の結果（従来表示と互換）。 */
+  grown: Record<StatId, boolean>;
+  count: number;
+  /** 無しの結果と差がある動物だけを含む、全バリアント（先頭は無し）。 */
+  variants: RecommendationVariant[];
+  /** 全バリアントの最大の上がる数。推奨の判定と並び順に使う。 */
+  maxCount: number;
+};
+
 /**
  * その Seed・レベルで、今の兵種より上がる能力が多い兵種の一覧。
- * 候補はレベル帯で絞り、上がる数が多い順に返す。
+ * 候補はレベル帯で絞る。各候補は騎乗動物無しに加えて、その兵種で乗れる動物
+ * （親密度5固定）でも計算し、無しと結果が違う動物だけをバリアントとして持つ。
+ * いずれかのバリアントが今の兵種より多く上がれば推奨に入れる。
+ * mount は今の兵種（比較の基準）の計算にだけ使う。
  */
 export function classRecommendations(
   seedText: string | undefined,
@@ -316,19 +331,32 @@ export function classRecommendations(
   level: number,
   mount?: MountSelection | null,
 ): ClassRecommendation[] {
-  const options: PredictOptions = { mount, level };
-  const current = predictGrowth(seedText, unitName, currentClassName, options);
+  const current = predictGrowth(seedText, unitName, currentClassName, { mount, level });
   if (!current) return [];
   const currentCount = grownStatCount(current);
   const results: ClassRecommendation[] = [];
   for (const className of candidateClassNames(level)) {
     if (className === currentClassName) continue;
-    const grown = predictGrowth(seedText, unitName, className, options);
-    if (!grown) continue;
-    const count = grownStatCount(grown);
-    if (count > currentCount) results.push({ className, grown, count });
+    const baseGrown = predictGrowth(seedText, unitName, className, { level });
+    if (!baseGrown) continue;
+    const baseCount = grownStatCount(baseGrown);
+    const variants: RecommendationVariant[] = [{ mount: null, grown: baseGrown, count: baseCount }];
+    const classAnimal = CLASS_ANIMAL[className];
+    if (classAnimal) {
+      for (const animal of animalsOfType(classAnimal.type)) {
+        const animalMount: MountSelection = { animal: animal.name, affection: 5 };
+        const grown = predictGrowth(seedText, unitName, className, { level, mount: animalMount });
+        if (!grown) continue;
+        if (SEED_STAT_ORDER.every((id) => grown[id] === baseGrown[id])) continue;
+        variants.push({ mount: animalMount, grown, count: grownStatCount(grown) });
+      }
+    }
+    const maxCount = Math.max(...variants.map((variant) => variant.count));
+    if (maxCount > currentCount) {
+      results.push({ className, grown: baseGrown, count: baseCount, variants, maxCount });
+    }
   }
-  return results.sort((a, b) => b.count - a.count);
+  return results.sort((a, b) => b.maxCount - a.maxCount || b.count - a.count);
 }
 
 /**

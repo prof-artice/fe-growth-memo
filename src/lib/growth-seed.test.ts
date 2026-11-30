@@ -224,10 +224,28 @@ describe("class recommendations", () => {
     const recs = classRecommendations("12345678", "カイ", "平民", 10, null);
     assert.deepEqual(
       recs.map((rec) => rec.className),
-      ["猟兵", "飛駝兵", "呪い師"],
+      ["飛駝兵", "猟兵", "呪い師"],
     );
     assert.ok(recs.every((rec) => rec.count === 6));
     assert.deepEqual(classRecommendations("00000001", "カイ", "平民", 10, null), []);
+  });
+
+  it("adds mount variants (affection 5) only when they change the grown stats", () => {
+    const recs = classRecommendations("12345678", "カイ", "平民", 10, null);
+    const camel = recs.find((rec) => rec.className === "飛駝兵");
+    assert.ok(camel);
+    // 動物で7種に増えるため、先頭に並ぶ
+    assert.equal(camel.maxCount, 7);
+    assert.deepEqual(
+      camel.variants.map((variant) => variant.mount?.animal ?? null),
+      [null, "マジニウス", "黒羽のマジニウス"],
+    );
+    assert.ok(camel.variants.every((variant) => variant.mount === null || variant.mount.affection === 5));
+    // 差分がない兵種は無しのバリアントだけ
+    const hunter = recs.find((rec) => rec.className === "猟兵");
+    assert.ok(hunter);
+    assert.equal(hunter.variants.length, 1);
+    assert.equal(hunter.maxCount, 6);
   });
 });
 
