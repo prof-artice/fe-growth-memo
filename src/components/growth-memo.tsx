@@ -53,6 +53,7 @@ import {
   nextRecordSeed,
   parseSeed,
   predictGrowth,
+  priorityGrownCount,
   predictGrowthDetailed,
   prepareObservations,
   skippedRecord,
@@ -107,6 +108,7 @@ type SaveState = {
   mounts: Record<string, MountSelection>;
   part3?: boolean;
   notes?: Record<string, string>;
+  priorities?: Record<string, StatId[]>;
 };
 
 type UndoSnap = {
@@ -192,6 +194,16 @@ function sanitizeSave(value: unknown): SaveState {
         if (typeof value === "string" && value.length > 0) notes[name] = value.slice(0, 2000);
       }
     }
+    const priorities: Record<string, StatId[]> = {};
+    if (parsed.priorities && typeof parsed.priorities === "object") {
+      for (const [name, value] of Object.entries(parsed.priorities)) {
+        if (!Array.isArray(value)) continue;
+        const ids = value.filter(
+          (id): id is StatId => typeof id === "string" && STATS.some((stat) => stat.id === id),
+        );
+        if (ids.length > 0) priorities[name] = [...new Set(ids)];
+      }
+    }
     return {
       active: typeof parsed.active === "string" ? parsed.active : INITIAL.active,
       records,
@@ -203,6 +215,7 @@ function sanitizeSave(value: unknown): SaveState {
       mounts,
       part3: parsed.part3 === true,
       notes,
+      priorities,
     };
   }
 }
@@ -521,11 +534,19 @@ function MountPicker({
   );
 }
 
+/** 推奨表示・優先設定で使う短縮表記（幸運は「幸」）。並びは STATS の順。 */
+const SHORT_STATS = STATS.map((stat) => ({
+  id: stat.id,
+  label: stat.id === "lck" ? "幸" : stat.short,
+}));
+
 function RecommendationDialog({
   timing,
   items,
   currentClass,
   currentCount,
+  priorityStats,
+  currentPriorityCount,
   onPick,
   onClose,
 }: {
@@ -533,9 +554,20 @@ function RecommendationDialog({
   items: ClassRecommendation[];
   currentClass: string;
   currentCount: number;
+  priorityStats: StatId[];
+  currentPriorityCount: number;
   onPick: (name: string) => void;
   onClose: () => void;
 }) {
+  const hasPriorities = priorityStats.length > 0;
+  function statLine(grown: Record<StatId, boolean>) {
+    return SHORT_STATS.filter((stat) => grown[stat.id]).map((stat, index) => (
+      <span key={stat.id}>
+        {index > 0 ? "・" : ""}
+        <span className={priorityStats.includes(stat.id) ? "font-bold text-gold" : undefined}>{stat.label}</span>
+      </span>
+    ));
+  }
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
       <div
@@ -556,8 +588,9 @@ function RecommendationDialog({
           </button>
         </div>
         <p className="px-4 pt-1 text-xs text-muted">
-          {timing === "now" ? "入力中のレベル" : "次のレベル"}では、今の兵種（{currentClass}・{currentCount}種アップ）より
-          多く上がる兵種です。タップすると転職します。
+          {timing === "now" ? "入力中のレベル" : "次のレベル"}では、今の兵種（{currentClass}・{currentCount}種アップ
+          {hasPriorities ? `・優先${currentPriorityCount}` : ""}）より多く上がる
+          {hasPriorities ? "、または優先能力がより多く上がる" : ""}兵種です。タップすると転職します。
         </p>
         <div className="mt-2 min-h-0 flex-1 overflow-y-auto px-3 pb-6">
           <div className="flex flex-col gap-2">
@@ -566,6 +599,9 @@ function RecommendationDialog({
               const counts = item.variants.map((variant) => variant.count);
               const minCount = Math.min(...counts);
               const maxCount = Math.max(...counts);
+              const prioCounts = item.variants.map((variant) => variant.priorityCount);
+              const minPrio = Math.min(...prioCounts);
+              const maxPrio = Math.max(...prioCounts);
               return (
                 <button
                   key={item.className}
@@ -577,21 +613,29 @@ function RecommendationDialog({
                     <span className="text-sm font-bold text-fg">{item.className}</span>
                     <span className="text-sm font-bold text-predict">
                       {multi && minCount < maxCount ? `${minCount}〜${maxCount}種アップ` : `${item.count}種アップ`}
+                      {hasPriorities
+                        ? multi && minPrio < maxPrio
+                          ? `(優先${minPrio}〜${maxPrio})`
+                          : `(優先${item.priorityCount})`
+                        : ""}
                     </span>
                   </span>
                   {multi ? (
                     item.variants.map((variant) => (
                       <span key={variant.mount?.animal ?? "none"} className="mt-0.5 block text-xs text-muted">
-                        ({variant.mount ? `${variant.mount.animal}・${variant.mount.affection}` : "無し"}){" "}
-                        {STATS.filter((stat) => variant.grown[stat.id])
-                          .map((stat) => stat.label)
-                          .join("・")}
+                        (
+                        {variant.mount ? (
+                          <span className={variant.count === item.maxCount ? "font-bold text-predict" : undefined}>
+                            {variant.mount.animal}
+                          </span>
+                        ) : (
+                          "無し"
+                        )}
+                        ) {statLine(variant.grown)}
                       </span>
                     ))
                   ) : (
-                    <span className="mt-0.5 block text-xs text-muted">
-                      {STATS.filter((stat) => item.grown[stat.id]).map((stat) => stat.label).join("・")}
-                    </span>
+                    <span className="mt-0.5 block text-xs text-muted">{statLine(item.grown)}</span>
                   )}
                 </button>
               );
@@ -1436,12 +1480,29 @@ export function GrowthMemo() {
   const focusSeedValue = parseSeed(focusSeed);
   const prevSeedForFocus = editing === null ? null : seedFromPrevious(levels, editing);
   const nextSeedText = focusSeedValue === null ? undefined : formatSeed(stepSeed(focusSeedValue));
-  const currentRecs = classRecommendations(focusSeed, state.active, activeClass.name, focusLevel.after, activeClassMount);
-  const nextRecs = classRecommendations(nextSeedText, state.active, activeClass.name, focusLevel.after + 1, activeClassMount);
+  const activePriorities = state.priorities?.[state.active] ?? [];
+  const currentRecs = classRecommendations(focusSeed, state.active, activeClass.name, focusLevel.after, activeClassMount, activePriorities);
+  const nextRecs = classRecommendations(nextSeedText, state.active, activeClass.name, focusLevel.after + 1, activeClassMount, activePriorities);
   const currentCount = grownStatCount(predicted);
-  const nextCount = grownStatCount(
-    predictGrowth(nextSeedText, state.active, activeClass.name, { mount: activeClassMount, level: focusLevel.after + 1, part3: state.part3 === true }),
-  );
+  const currentPriorityCount = priorityGrownCount(predicted, activePriorities);
+  const nextPrediction = predictGrowth(nextSeedText, state.active, activeClass.name, {
+    mount: activeClassMount,
+    level: focusLevel.after + 1,
+    part3: state.part3 === true,
+  });
+  const nextCount = grownStatCount(nextPrediction);
+  const nextPriorityCount = priorityGrownCount(nextPrediction, activePriorities);
+
+  function togglePriority(id: StatId) {
+    setState((current) => {
+      const list = current.priorities?.[current.active] ?? [];
+      const next = list.includes(id) ? list.filter((item) => item !== id) : [...list, id];
+      const priorities = { ...(current.priorities ?? {}) };
+      if (next.length > 0) priorities[current.active] = next;
+      else delete priorities[current.active];
+      return { ...current, priorities };
+    });
+  }
 
   function setMount(next: MountSelection | null) {
     const mounts = { ...state.mounts };
@@ -2158,28 +2219,6 @@ export function GrowthMemo() {
             </div>
           ) : null}
         </div>
-        <div className="mb-3">
-          <label className="text-xs text-muted" htmlFor="unit-note">
-            メモ（{state.active}）
-          </label>
-          <textarea
-            id="unit-note"
-            value={state.notes?.[state.active] ?? ""}
-            onChange={(event) => {
-              const text = event.target.value;
-              setState((current) => {
-                const notes = { ...(current.notes ?? {}) };
-                if (text) notes[current.active] = text;
-                else delete notes[current.active];
-                return { ...current, notes };
-              });
-            }}
-            rows={2}
-            maxLength={2000}
-            placeholder="育成方針などをメモできます"
-            className="mt-1 w-full rounded-xl border border-border bg-surface-2 px-3 py-2 text-sm text-fg"
-          />
-        </div>
         <div className="grid grid-cols-2 gap-2">
           {STAT_INPUT_ROWS.flatMap((row) =>
             row.length === 1
@@ -2219,6 +2258,48 @@ export function GrowthMemo() {
               </button>
             </>
           )}
+        </div>
+        <div className="mt-3 flex flex-wrap items-center gap-1">
+          <span className="mr-1 text-xs text-muted">優先</span>
+          {SHORT_STATS.map((stat) => {
+            const on = activePriorities.includes(stat.id);
+            return (
+              <button
+                key={stat.id}
+                type="button"
+                aria-pressed={on}
+                onClick={() => togglePriority(stat.id)}
+                className={
+                  "h-8 min-w-9 rounded-full px-2 text-sm font-bold " +
+                  (on ? "bg-primary text-primary-fg" : "bg-surface-2 text-muted")
+                }
+              >
+                {stat.label}
+              </button>
+            );
+          })}
+        </div>
+        <div className="mt-2">
+          <label className="text-xs text-muted" htmlFor="unit-note">
+            メモ（{state.active}）
+          </label>
+          <textarea
+            id="unit-note"
+            value={state.notes?.[state.active] ?? ""}
+            onChange={(event) => {
+              const text = event.target.value;
+              setState((current) => {
+                const notes = { ...(current.notes ?? {}) };
+                if (text) notes[current.active] = text;
+                else delete notes[current.active];
+                return { ...current, notes };
+              });
+            }}
+            rows={2}
+            maxLength={2000}
+            placeholder="育成方針などをメモできます"
+            className="mt-1 w-full rounded-xl border border-border bg-surface-2 px-3 py-2 text-sm text-fg"
+          />
         </div>
         <div className="mt-3">
           <div className="flex items-center justify-between gap-2">
@@ -2937,6 +3018,8 @@ export function GrowthMemo() {
           items={recList.items}
           currentClass={activeClass.name}
           currentCount={recList.timing === "now" ? currentCount : nextCount}
+          priorityStats={activePriorities}
+          currentPriorityCount={recList.timing === "now" ? currentPriorityCount : nextPriorityCount}
           onPick={(name) => {
             changeClass(name);
             setRecList(null);

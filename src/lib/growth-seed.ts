@@ -304,6 +304,8 @@ export type RecommendationVariant = {
   mount: MountSelection | null;
   grown: Record<StatId, boolean>;
   count: number;
+  /** 上がった能力のうち、優先能力に指定されたものの数。 */
+  priorityCount: number;
 };
 
 export type ClassRecommendation = {
@@ -311,17 +313,30 @@ export type ClassRecommendation = {
   /** 騎乗動物無しの場合の結果（従来表示と互換）。 */
   grown: Record<StatId, boolean>;
   count: number;
-  /** 無しの結果と差がある動物だけを含む、全バリアント（先頭は無し）。 */
+  priorityCount: number;
+  /** 無しの結果と差がある動物だけを含む、全バリアント（先頭は無し、動物は上がる数が多い順）。 */
   variants: RecommendationVariant[];
   /** 全バリアントの最大の上がる数。推奨の判定と並び順に使う。 */
   maxCount: number;
+  /** 全バリアントの最大の優先能力の上がる数。 */
+  maxPriorityCount: number;
 };
+
+/** 上がった能力のうち、優先能力に指定されたものの数。 */
+export function priorityGrownCount(
+  grown: Record<StatId, boolean> | null | undefined,
+  priorityStats: readonly StatId[] | undefined,
+): number {
+  if (!grown || !priorityStats || priorityStats.length === 0) return 0;
+  return priorityStats.reduce((sum, id) => sum + (grown[id] ? 1 : 0), 0);
+}
 
 /**
  * その Seed・レベルで、今の兵種より上がる能力が多い兵種の一覧。
  * 候補はレベル帯で絞る。各候補は騎乗動物無しに加えて、その兵種で乗れる動物
  * （親密度5固定）でも計算し、無しと結果が違う動物だけをバリアントとして持つ。
- * いずれかのバリアントが今の兵種より多く上がれば推奨に入れる。
+ * いずれかのバリアントの上がる数が今の兵種より多いか、優先能力の上がる数が
+ * 今の兵種より多ければ推奨に入れる。
  * mount は今の兵種（比較の基準）の計算にだけ使う。
  */
 export function classRecommendations(
@@ -330,17 +345,19 @@ export function classRecommendations(
   currentClassName: string,
   level: number,
   mount?: MountSelection | null,
+  priorityStats?: readonly StatId[],
 ): ClassRecommendation[] {
   const current = predictGrowth(seedText, unitName, currentClassName, { mount, level });
   if (!current) return [];
   const currentCount = grownStatCount(current);
+  const currentPriorityCount = priorityGrownCount(current, priorityStats);
   const results: ClassRecommendation[] = [];
   for (const className of candidateClassNames(level)) {
     if (className === currentClassName) continue;
     const baseGrown = predictGrowth(seedText, unitName, className, { level });
     if (!baseGrown) continue;
     const baseCount = grownStatCount(baseGrown);
-    const variants: RecommendationVariant[] = [{ mount: null, grown: baseGrown, count: baseCount }];
+    const animalVariants: RecommendationVariant[] = [];
     const classAnimal = CLASS_ANIMAL[className];
     if (classAnimal) {
       for (const animal of animalsOfType(classAnimal.type)) {
@@ -348,15 +365,41 @@ export function classRecommendations(
         const grown = predictGrowth(seedText, unitName, className, { level, mount: animalMount });
         if (!grown) continue;
         if (SEED_STAT_ORDER.every((id) => grown[id] === baseGrown[id])) continue;
-        variants.push({ mount: animalMount, grown, count: grownStatCount(grown) });
+        animalVariants.push({
+          mount: animalMount,
+          grown,
+          count: grownStatCount(grown),
+          priorityCount: priorityGrownCount(grown, priorityStats),
+        });
       }
     }
+    animalVariants.sort((a, b) => b.count - a.count);
+    const variants: RecommendationVariant[] = [
+      {
+        mount: null,
+        grown: baseGrown,
+        count: baseCount,
+        priorityCount: priorityGrownCount(baseGrown, priorityStats),
+      },
+      ...animalVariants,
+    ];
     const maxCount = Math.max(...variants.map((variant) => variant.count));
-    if (maxCount > currentCount) {
-      results.push({ className, grown: baseGrown, count: baseCount, variants, maxCount });
+    const maxPriorityCount = Math.max(...variants.map((variant) => variant.priorityCount));
+    if (maxCount > currentCount || maxPriorityCount > currentPriorityCount) {
+      results.push({
+        className,
+        grown: baseGrown,
+        count: baseCount,
+        priorityCount: variants[0]?.priorityCount ?? 0,
+        variants,
+        maxCount,
+        maxPriorityCount,
+      });
     }
   }
-  return results.sort((a, b) => b.maxCount - a.maxCount || b.count - a.count);
+  return results.sort(
+    (a, b) => b.maxCount - a.maxCount || b.maxPriorityCount - a.maxPriorityCount || b.count - a.count,
+  );
 }
 
 /**
