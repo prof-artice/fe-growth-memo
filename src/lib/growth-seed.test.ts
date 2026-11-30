@@ -28,6 +28,7 @@ import {
   type SeedObservation,
 } from "./growth-seed.ts";
 import { emptyGrowth, sanitizeGrowth, type Growth } from "./growth.ts";
+import { seedScanWorkerSource, serializePrepared, type SeedScanEvent } from "./seed-scan-worker.ts";
 
 function mask(gains: number[]): string {
   return gains.map((gain) => (gain > 0 ? "1" : "0")).join("");
@@ -522,6 +523,50 @@ describe("seed identification scan", () => {
     assert.ok(found.includes(startSeed), `expected ${startSeed} in ${found.join(",")}`);
     // 見つかった候補はすべて観測と一致する
     for (const candidate of found) assert.ok(matchObservations(candidate, prepared));
+  });
+
+  it("worker source finds the same candidates as the main scan", () => {
+    const rates = effectiveGrowthRates("ムウ", "平民");
+    assert.ok(rates);
+    const ratesInOrder = SEED_STAT_ORDER.map((id) => rates[id]);
+    const startSeed = 0x71fdf57b;
+    const observations: SeedObservation[] = [];
+    let current = startSeed;
+    for (let level = 0; level < 3; level++) {
+      const { gains } = rollLevelUp(current, ratesInOrder, 2);
+      let mask = 0;
+      gains.forEach((gain, i) => {
+        if (gain > 0) mask |= 1 << i;
+      });
+      observations.push({ ratesInOrder, target: 2, grownMask: mask });
+      current = stepSeed(current);
+    }
+    const prepared = prepareObservations(observations);
+    const expected = scanSeedCandidates(prepared, startSeed - 5000, startSeed + 5000, 100);
+
+    const posted: SeedScanEvent[] = [];
+    const scope = globalThis as unknown as {
+      onmessage: ((event: { data: unknown }) => void) | null;
+      postMessage: (message: SeedScanEvent) => void;
+    };
+    scope.postMessage = (message) => {
+      posted.push(message);
+    };
+    new Function(seedScanWorkerSource())();
+    assert.equal(typeof scope.onmessage, "function");
+    scope.onmessage?.({
+      data: {
+        type: "scan",
+        obs: serializePrepared(prepared),
+        start: startSeed - 5000,
+        end: startSeed + 5000,
+      },
+    });
+    const found = posted
+      .filter((message): message is Extract<SeedScanEvent, { type: "candidate" }> => message.type === "candidate")
+      .map((message) => message.seed);
+    assert.deepEqual(found, expected);
+    assert.ok(posted.some((message) => message.type === "done"));
   });
 
   it("returns nothing when the pattern cannot match", () => {

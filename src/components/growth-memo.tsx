@@ -70,6 +70,12 @@ import {
   type MountSelection,
 } from "@/lib/growth-seed";
 import { ANIMAL_TYPE_LABEL, CLASS_ANIMAL, animalByName, animalsOfType, type AnimalType } from "@/lib/growth-animals";
+import {
+  createSeedScanWorker,
+  serializePrepared,
+  type SeedScanEvent,
+  type SeedScanRequest,
+} from "@/lib/seed-scan-worker";
 
 const STORAGE_KEY = "fe-kai-growth-v1";
 const FOCUS_KEY = "fe-kai-growth-focus";
@@ -100,6 +106,7 @@ type SaveState = {
   classes: Record<string, string>;
   mounts: Record<string, MountSelection>;
   part3?: boolean;
+  notes?: Record<string, string>;
 };
 
 type UndoSnap = {
@@ -125,11 +132,9 @@ const INITIAL: SaveState = {
   mounts: {},
 };
 
-function loadSave(): SaveState {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return INITIAL;
-    const parsed = JSON.parse(raw) as Partial<SaveState>;
+function sanitizeSave(value: unknown): SaveState {
+  {
+    const parsed = (value && typeof value === "object" ? value : {}) as Partial<SaveState>;
     const records: Record<string, Growth[]> = {};
     if (parsed.records && typeof parsed.records === "object") {
       for (const [name, rows] of Object.entries(parsed.records)) {
@@ -181,6 +186,12 @@ function loadSave(): SaveState {
         mounts[name] = { animal: entry.animal, affection };
       }
     }
+    const notes: Record<string, string> = {};
+    if (parsed.notes && typeof parsed.notes === "object") {
+      for (const [name, value] of Object.entries(parsed.notes)) {
+        if (typeof value === "string" && value.length > 0) notes[name] = value.slice(0, 2000);
+      }
+    }
     return {
       active: typeof parsed.active === "string" ? parsed.active : INITIAL.active,
       records,
@@ -191,11 +202,21 @@ function loadSave(): SaveState {
       classes,
       mounts,
       part3: parsed.part3 === true,
+      notes,
     };
+  }
+}
+
+function loadSave(): SaveState {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return INITIAL;
+    return sanitizeSave(JSON.parse(raw));
   } catch {
     return INITIAL;
   }
 }
+
 
 type SpeechRecLike = {
   lang: string;
@@ -807,6 +828,7 @@ export function GrowthMemo() {
   const [sorting, setSorting] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [importNote, setImportNote] = useState("");
+  const [pendingRestore, setPendingRestore] = useState<SaveState | null>(null);
   const [statDraft, setStatDraft] = useState<Partial<Record<StatId, string>>>({});
   const [pickingClass, setPickingClass] = useState(false);
   const [seedPadOpen, setSeedPadOpen] = useState(false);
@@ -821,9 +843,10 @@ export function GrowthMemo() {
   const [wakeSeconds, setWakeSeconds] = useState<number | null>(null);
   const [wakeDraft, setWakeDraft] = useState<string | null>(null);
   const [wakeSupported, setWakeSupported] = useState(true);
-  const importTextRef = useRef<(kind: "csv" | "tsv", text: string | null) => void>(() => {});
+  const importTextRef = useRef<(kind: "csv" | "tsv" | "json", text: string | null) => void>(() => {});
   const csvInputRef = useRef<HTMLInputElement>(null);
   const tsvInputRef = useRef<HTMLInputElement>(null);
+  const jsonInputRef = useRef<HTMLInputElement>(null);
   const [focusMode, setFocusMode] = useState<RecordFocus>("open");
   const [foldConfirmed, setFoldConfirmed] = useState(true);
   const recRef = useRef<SpeechRecLike | null>(null);
@@ -840,7 +863,7 @@ export function GrowthMemo() {
 
   useEffect(() => {
     const win = window as Window & { __feImport?: (kind: string, text: string | null) => void };
-    win.__feImport = (kind, text) => importTextRef.current(kind === "tsv" ? "tsv" : "csv", text);
+    win.__feImport = (kind, text) => importTextRef.current(kind === "tsv" ? "tsv" : kind === "json" ? "json" : "csv", text);
     return () => {
       delete win.__feImport;
     };
@@ -1254,9 +1277,73 @@ export function GrowthMemo() {
     setImportNote("");
   }
 
-  function applyImportedText(kind: "csv" | "tsv", text: string | null) {
+  function exportBackup() {
+    const now = new Date();
+    const pad = (value: number) => String(value).padStart(2, "0");
+    const filename = `fe-growth-memo-backup-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}.json`;
+    const body = JSON.stringify(
+      { app: "fe-growth-memo", kind: "backup", version: 1, exportedAt: now.toISOString(), state },
+      null,
+      2,
+    );
+    const bridge = (
+      window as Window & { AndroidGrowth?: { saveText: (name: string, body: string) => void } }
+    ).AndroidGrowth;
+    if (bridge) {
+      bridge.saveText(filename, body);
+      return;
+    }
+    const blob = new Blob([body], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function applyImportedBackup(text: string) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      setImportNote("バックアップファイルの形式が正しくありません");
+      return;
+    }
+    if (!parsed || typeof parsed !== "object") {
+      setImportNote("バックアップファイルの形式が正しくありません");
+      return;
+    }
+    const envelope = parsed as { app?: unknown; state?: unknown };
+    if (envelope.app !== undefined && envelope.app !== "fe-growth-memo") {
+      setImportNote("このアプリのバックアップではありません");
+      return;
+    }
+    const restored = sanitizeSave(envelope.state !== undefined ? envelope.state : parsed);
+    setPendingRestore(restored);
+    setImportNote("バックアップを読み取りました。「復元する」を押すと、今のデータと入れ替わります");
+  }
+
+  function doRestore() {
+    if (!pendingRestore) return;
+    remember("バックアップから復元しました", pendingRestore, null, emptyGrowth());
+    setPendingRestore(null);
+    setEditing(null);
+    setDraft(emptyGrowth());
+    setLowNames(null);
+    setStatNames(null);
+    setClosedNames(null);
+    setConfirmClear(false);
+    setImportNote("バックアップから復元しました（「元に戻す」で取り消せます）");
+  }
+
+  function applyImportedText(kind: "csv" | "tsv" | "json", text: string | null) {
     if (text == null) {
       setImportNote("ファイルを読み取れませんでした");
+      return;
+    }
+    if (kind === "json") {
+      applyImportedBackup(text);
       return;
     }
     const parsed = parseGrowthTable(text, kind === "csv" ? "," : "\t");
@@ -1293,17 +1380,17 @@ export function GrowthMemo() {
   }
   importTextRef.current = applyImportedText;
 
-  function importTable(kind: "csv" | "tsv", file: File) {
+  function importTable(kind: "csv" | "tsv" | "json", file: File) {
     void file.text().then((text) => applyImportedText(kind, text));
   }
 
-  function requestImport(kind: "csv" | "tsv") {
+  function requestImport(kind: "csv" | "tsv" | "json") {
     const bridge = (window as Window & { AndroidGrowth?: { openText?: (kind: string) => void } }).AndroidGrowth;
     if (bridge?.openText) {
       bridge.openText(kind);
       return;
     }
-    (kind === "csv" ? csvInputRef : tsvInputRef).current?.click();
+    (kind === "csv" ? csvInputRef : kind === "tsv" ? tsvInputRef : jsonInputRef).current?.click();
   }
 
   const activeRow = editing === null ? draft : (levels[editing] ?? draft);
@@ -1510,33 +1597,19 @@ export function GrowthMemo() {
     setSeedSearchTarget(target);
     seedSearchCancelRef.current = false;
     const found: number[] = [];
-    let pos = 0;
     const startedAt = performance.now();
-    const CHUNK = 1 << 20;
-    let stopReason: "done" | "first" | "tooMany" = "done";
-    while (pos < SEED_SEARCH_SPACE) {
-      if (seedSearchCancelRef.current) {
-        setSeedSearching(false);
-        setSeedSearchProgress(null);
-        setSeedSearchNote("探索を中断しました。");
-        return;
-      }
-      const end = Math.min(SEED_SEARCH_SPACE, pos + CHUNK);
-      const beforeFound = found.length;
-      found.push(...scanSeedCandidates(prepared, pos, end, 10 - found.length));
-      pos = end;
-      if (found.length > beforeFound) playSeedFoundSound();
-      setSeedSearchCandidates([...found]);
-      setSeedSearchProgress({ scanned: pos, elapsedMs: performance.now() - startedAt, found: found.length });
-      if (found.length >= 10) {
-        stopReason = "tooMany";
-        break;
-      }
-      if (seedSearchStopAtFirst && found.length >= 1) {
-        stopReason = "first";
-        break;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 0));
+    let stopReason = await runSeedScanParallel(prepared, found, startedAt);
+    if (stopReason === "unavailable") {
+      // ワーカーが使えない環境では、従来どおりメインスレッドで探索する
+      found.length = 0;
+      setSeedSearchCandidates([]);
+      stopReason = await runSeedScanMainThread(prepared, found, startedAt);
+    }
+    if (stopReason === "cancelled") {
+      setSeedSearching(false);
+      setSeedSearchProgress(null);
+      setSeedSearchNote("探索を中断しました。");
+      return;
     }
     setSeedSearching(false);
     setSeedSearchProgress(null);
@@ -1555,6 +1628,92 @@ export function GrowthMemo() {
       return;
     }
     setSeedSearchNote(`探索が完了しました（候補 ${found.length} 件）。下の候補からSeedを設定できます。`);
+  }
+
+  /** 従来のメインスレッド探索（ワーカーが使えない環境向け）。 */
+  async function runSeedScanMainThread(
+    prepared: ReturnType<typeof prepareObservations>,
+    found: number[],
+    startedAt: number,
+  ): Promise<"done" | "first" | "tooMany" | "cancelled"> {
+    let pos = 0;
+    const CHUNK = 1 << 20;
+    while (pos < SEED_SEARCH_SPACE) {
+      if (seedSearchCancelRef.current) return "cancelled";
+      const end = Math.min(SEED_SEARCH_SPACE, pos + CHUNK);
+      const beforeFound = found.length;
+      found.push(...scanSeedCandidates(prepared, pos, end, 10 - found.length));
+      pos = end;
+      if (found.length > beforeFound) playSeedFoundSound();
+      setSeedSearchCandidates([...found]);
+      setSeedSearchProgress({ scanned: pos, elapsedMs: performance.now() - startedAt, found: found.length });
+      if (found.length >= 10) return "tooMany";
+      if (seedSearchStopAtFirst && found.length >= 1) return "first";
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    return "done";
+  }
+
+  /** ワーカーで範囲を分割して並行探索する。ワーカーが使えなければ "unavailable"。 */
+  function runSeedScanParallel(
+    prepared: ReturnType<typeof prepareObservations>,
+    found: number[],
+    startedAt: number,
+  ): Promise<"done" | "first" | "tooMany" | "cancelled" | "unavailable"> {
+    return new Promise((resolve) => {
+      const workerCount = Math.max(1, Math.min(4, navigator.hardwareConcurrency || 2));
+      const workers: Worker[] = [];
+      const scannedByWorker = new Array<number>(workerCount).fill(0);
+      const doneByWorker = new Array<boolean>(workerCount).fill(false);
+      let settled = false;
+      const finish = (reason: "done" | "first" | "tooMany" | "cancelled" | "unavailable") => {
+        if (settled) return;
+        settled = true;
+        window.clearInterval(cancelTimer);
+        for (const worker of workers) worker.terminate();
+        resolve(reason);
+      };
+      const cancelTimer = window.setInterval(() => {
+        if (seedSearchCancelRef.current) finish("cancelled");
+      }, 250);
+      const obs = serializePrepared(prepared);
+      const slice = Math.ceil(SEED_SEARCH_SPACE / workerCount);
+      for (let i = 0; i < workerCount; i++) {
+        const worker = createSeedScanWorker();
+        if (!worker) {
+          finish("unavailable");
+          return;
+        }
+        workers.push(worker);
+        const index = i;
+        worker.onmessage = (event: MessageEvent<SeedScanEvent>) => {
+          const message = event.data;
+          if (!message) return;
+          if (message.type === "candidate") {
+            found.push(message.seed);
+            found.sort((a, b) => a - b);
+            playSeedFoundSound();
+            setSeedSearchCandidates([...found]);
+            if (found.length >= 10) finish("tooMany");
+            else if (seedSearchStopAtFirst && found.length >= 1) finish("first");
+            return;
+          }
+          scannedByWorker[index] = message.scanned;
+          if (message.type === "done") doneByWorker[index] = true;
+          const scanned = scannedByWorker.reduce((sum, value) => sum + value, 0);
+          setSeedSearchProgress({ scanned, elapsedMs: performance.now() - startedAt, found: found.length });
+          if (doneByWorker.every(Boolean)) finish("done");
+        };
+        worker.onerror = () => finish("unavailable");
+        const request: SeedScanRequest = {
+          type: "scan",
+          obs,
+          start: index * slice,
+          end: Math.min(SEED_SEARCH_SPACE, (index + 1) * slice),
+        };
+        worker.postMessage(request);
+      }
+    });
   }
 
   function applySeedCandidate(candidate: number) {
@@ -1999,6 +2158,28 @@ export function GrowthMemo() {
             </div>
           ) : null}
         </div>
+        <div className="mb-3">
+          <label className="text-xs text-muted" htmlFor="unit-note">
+            メモ（{state.active}）
+          </label>
+          <textarea
+            id="unit-note"
+            value={state.notes?.[state.active] ?? ""}
+            onChange={(event) => {
+              const text = event.target.value;
+              setState((current) => {
+                const notes = { ...(current.notes ?? {}) };
+                if (text) notes[current.active] = text;
+                else delete notes[current.active];
+                return { ...current, notes };
+              });
+            }}
+            rows={2}
+            maxLength={2000}
+            placeholder="育成方針などをメモできます"
+            className="mt-1 w-full rounded-xl border border-border bg-surface-2 px-3 py-2 text-sm text-fg"
+          />
+        </div>
         <div className="grid grid-cols-2 gap-2">
           {STAT_INPUT_ROWS.flatMap((row) =>
             row.length === 1
@@ -2223,6 +2404,20 @@ export function GrowthMemo() {
             >
               TSV読込
             </button>
+            <button
+              type="button"
+              onClick={exportBackup}
+              className="h-10 rounded-full border border-border bg-surface px-3 text-sm font-medium text-fg"
+            >
+              バックアップ保存
+            </button>
+            <button
+              type="button"
+              onClick={() => requestImport("json")}
+              className="h-10 rounded-full border border-border bg-surface px-3 text-sm font-medium text-fg"
+            >
+              バックアップ復元
+            </button>
           </div>
         </div>
         <input
@@ -2247,7 +2442,41 @@ export function GrowthMemo() {
             if (file) importTable("tsv", file);
           }}
         />
+        <input
+          ref={jsonInputRef}
+          type="file"
+          accept=".json,application/json"
+          className="hidden"
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (file) importTable("json", file);
+          }}
+        />
         {importNote ? <p className="mb-2 text-xs text-gold">{importNote}</p> : null}
+        {pendingRestore ? (
+          <div className="mb-3 rounded-xl border border-border bg-surface-2 p-3">
+            <p className="text-sm text-fg">
+              バックアップから復元します。今のデータはすべて入れ替わります（復元後も「元に戻す」で取り消せます）。
+            </p>
+            <div className="mt-3 flex gap-2">
+              <button
+                type="button"
+                onClick={doRestore}
+                className="h-11 flex-1 rounded-xl bg-primary text-sm font-bold text-primary-fg"
+              >
+                復元する
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingRestore(null)}
+                className="h-11 flex-1 rounded-xl border border-border bg-surface text-sm font-medium text-fg"
+              >
+                やめる
+              </button>
+            </div>
+          </div>
+        ) : null}
         {confirmClear ? (
           <div className="mb-3 rounded-xl border border-border bg-surface-2 p-3">
             <p className="text-sm text-fg">全員の成長記録を消します。名簿と並び順は残ります。</p>
