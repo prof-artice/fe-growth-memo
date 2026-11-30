@@ -186,7 +186,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void openText(String kind) {
             runOnUiThread(() -> {
-                pendingKind = "tsv".equals(kind) ? "tsv" : "csv";
+                pendingKind = "tsv".equals(kind) ? "tsv" : "json".equals(kind) ? "json" : "csv";
                 Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
                 intent.setType("*/*");
