@@ -778,7 +778,12 @@ export function GrowthMemo() {
   const [seedSearchProgress, setSeedSearchProgress] = useState<{ scanned: number; elapsedMs: number; found: number } | null>(null);
   const [seedSearchStopAtFirst, setSeedSearchStopAtFirst] = useState(false);
   const [seedSearchCandidates, setSeedSearchCandidates] = useState<number[]>([]);
-  const [seedSearchIndex, setSeedSearchIndex] = useState<number | null>(null);
+  const [seedSearchTarget, setSeedSearchTarget] = useState<{
+    unit: string;
+    fromLevel: number;
+    toLevel: number;
+    index: number;
+  } | null>(null);
   const seedSearchCancelRef = useRef(false);
   const [sorting, setSorting] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -830,6 +835,12 @@ export function GrowthMemo() {
   useEffect(() => {
     setSeedPadOpen(false);
   }, [state.active, editing]);
+
+  useEffect(() => {
+    setSeedSearchFrom(null);
+    setSeedSearchTo(null);
+    setSeedSearchConfirm(false);
+  }, [state.active]);
 
   useEffect(() => {
     if (!ready || wakeSeconds === null || !wakeSupported) return;
@@ -1462,14 +1473,22 @@ export function GrowthMemo() {
         grownMask,
       });
     }
-    void runSeedScan(prepareObservations(observations), iStart);
+    void runSeedScan(prepareObservations(observations), {
+      unit: state.active,
+      fromLevel,
+      toLevel,
+      index: iStart,
+    });
   }
 
-  async function runSeedScan(prepared: ReturnType<typeof prepareObservations>, iStart: number) {
+  async function runSeedScan(
+    prepared: ReturnType<typeof prepareObservations>,
+    target: { unit: string; fromLevel: number; toLevel: number; index: number },
+  ) {
     setSeedSearching(true);
     setSeedSearchNote("");
     setSeedSearchCandidates([]);
-    setSeedSearchIndex(iStart);
+    setSeedSearchTarget(target);
     seedSearchCancelRef.current = false;
     const found: number[] = [];
     let pos = 0;
@@ -1520,15 +1539,21 @@ export function GrowthMemo() {
   }
 
   function applySeedCandidate(candidate: number) {
-    if (seedSearchIndex === null) return;
-    const nextRows = applySeedAt(levels, seedSearchIndex, formatSeed(candidate));
+    const target = seedSearchTarget;
+    if (!target) return;
+    const rows = state.records[target.unit] ?? [];
+    const nextRows = applySeedAt(rows, target.index, formatSeed(candidate));
+    if (nextRows === rows) {
+      setSeedSearchNote("適用先の記録が見つかりませんでした。記録が削除された可能性があります。");
+      return;
+    }
     remember(
       "Seed候補を対象の回以降へ反映しました",
-      { ...state, records: { ...state.records, [state.active]: nextRows } },
+      { ...state, records: { ...state.records, [target.unit]: nextRows } },
       editing,
       draft,
     );
-    setSeedSearchNote(`${formatSeed(candidate)} を対象の回以降へ反映しました。`);
+    setSeedSearchNote(`${formatSeed(candidate)} を ${target.unit} の対象の回以降へ反映しました。`);
   }
 
   function skipSeed() {
@@ -2562,6 +2587,12 @@ export function GrowthMemo() {
             </div>
           </div>
         ) : null}
+        {seedSearching && seedSearchTarget ? (
+          <p className="mt-2 text-xs text-muted">
+            探索対象：{seedSearchTarget.unit}（{seedSearchTarget.fromLevel}レベルから{seedSearchTarget.toLevel}
+            レベルまで）
+          </p>
+        ) : null}
         {seedSearching && seedSearchProgress ? (
           <p className="mt-2 text-xs text-muted" aria-live="polite">
             探索中… {((seedSearchProgress.scanned / SEED_SEARCH_SPACE) * 100).toFixed(1)}%（候補 {seedSearchProgress.found}{" "}
@@ -2572,6 +2603,9 @@ export function GrowthMemo() {
           </p>
         ) : null}
         {seedSearchNote ? <p className="mt-2 text-xs text-muted">{seedSearchNote}</p> : null}
+        {seedSearchCandidates.length > 0 && seedSearchTarget ? (
+          <p className="mt-2 text-xs font-bold text-fg">Seed適用先：{seedSearchTarget.unit}</p>
+        ) : null}
         {seedSearchCandidates.length > 0 ? (
           <ul className="mt-2 space-y-1">
             {seedSearchCandidates.map((candidate) => (
