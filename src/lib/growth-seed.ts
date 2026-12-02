@@ -182,16 +182,18 @@ const ZERO_RATES: GrowthRates = {
 /**
  * 兵種スキルの成長率補正（EffectiveGrowthRates.cs の GrowthSkillBonus）。
  * 戦車兵の道はレベル35/45、戦象兵の道はレベル45で段階が上がる。
+ * 段階は「レベルアップ前のレベル」が基準で、35→36のレベルアップから効く
+ * （実挙動で確認済み）。level には到達レベルが渡るため、36/46以上で適用する。
  */
 export function skillBonusRates(className: string, level: number | undefined): GrowthRates {
   if (level === undefined) return ZERO_RATES;
   if (className === "戦車兵") {
-    if (level >= 45)
+    if (level >= 46)
       return { hp: 10, str: 15, mag: 5, spd: 5, skl: 10, def: 20, res: 5, lck: 5, cha: 10 };
-    if (level >= 35) return { hp: 10, str: 5, mag: 5, spd: 5, skl: 5, def: 10, res: 0, lck: 0, cha: 5 };
+    if (level >= 36) return { hp: 10, str: 5, mag: 5, spd: 5, skl: 5, def: 10, res: 0, lck: 0, cha: 5 };
     return ZERO_RATES;
   }
-  if (className === "戦象兵" && level >= 45)
+  if (className === "戦象兵" && level >= 46)
     return { hp: 10, str: 10, mag: 0, spd: 0, skl: 10, def: 10, res: 10, lck: 0, cha: 0 };
   return ZERO_RATES;
 }
@@ -320,6 +322,8 @@ export type ClassRecommendation = {
   maxCount: number;
   /** 全バリアントの最大の優先能力の上がる数。 */
   maxPriorityCount: number;
+  /** 今の兵種のまま騎乗動物を乗り換える候補（className は今の兵種と同名）。 */
+  mountSwitch?: boolean;
 };
 
 /** 上がった能力のうち、優先能力に指定されたものの数。 */
@@ -352,6 +356,42 @@ export function classRecommendations(
   const currentCount = grownStatCount(current);
   const currentPriorityCount = priorityGrownCount(current, priorityStats);
   const results: ClassRecommendation[] = [];
+  // 今の兵種で動物に乗れる場合は、乗り換えも候補にする（基準は現在の動物での結果）。
+  const currentClassAnimal = CLASS_ANIMAL[currentClassName];
+  if (currentClassAnimal) {
+    const switchAnimals: RecommendationVariant[] = [];
+    for (const animal of animalsOfType(currentClassAnimal.type)) {
+      const animalMount: MountSelection = { animal: animal.name, affection: 5 };
+      const grown = predictGrowth(seedText, unitName, currentClassName, { level, mount: animalMount });
+      if (!grown) continue;
+      if (SEED_STAT_ORDER.every((id) => grown[id] === current[id])) continue;
+      switchAnimals.push({
+        mount: animalMount,
+        grown,
+        count: grownStatCount(grown),
+        priorityCount: priorityGrownCount(grown, priorityStats),
+      });
+    }
+    switchAnimals.sort((a, b) => b.count - a.count);
+    const variants: RecommendationVariant[] = [
+      { mount: mount ?? null, grown: current, count: currentCount, priorityCount: currentPriorityCount },
+      ...switchAnimals,
+    ];
+    const maxCount = Math.max(...variants.map((variant) => variant.count));
+    const maxPriorityCount = Math.max(...variants.map((variant) => variant.priorityCount));
+    if (maxCount > currentCount || maxPriorityCount > currentPriorityCount) {
+      results.push({
+        className: currentClassName,
+        grown: current,
+        count: currentCount,
+        priorityCount: currentPriorityCount,
+        variants,
+        maxCount,
+        maxPriorityCount,
+        mountSwitch: true,
+      });
+    }
+  }
   for (const className of candidateClassNames(level)) {
     if (className === currentClassName) continue;
     const baseGrown = predictGrowth(seedText, unitName, className, { level });

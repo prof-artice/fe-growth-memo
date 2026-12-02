@@ -556,7 +556,7 @@ function RecommendationDialog({
   currentCount: number;
   priorityStats: StatId[];
   currentPriorityCount: number;
-  onPick: (name: string) => void;
+  onPick: (item: ClassRecommendation) => void;
   onClose: () => void;
 }) {
   const hasPriorities = priorityStats.length > 0;
@@ -606,11 +606,14 @@ function RecommendationDialog({
                 <button
                   key={item.className}
                   type="button"
-                  onClick={() => onPick(item.className)}
+                  onClick={() => onPick(item)}
                   className="rounded-xl bg-surface-2 px-3 py-2 text-left"
                 >
                   <span className="flex items-baseline justify-between gap-2">
-                    <span className="text-sm font-bold text-fg">{item.className}</span>
+                    <span className="text-sm font-bold text-fg">
+                      {item.className}
+                      {item.mountSwitch ? "（乗り換え）" : ""}
+                    </span>
                     <span className="text-sm font-bold text-predict">
                       {multi && minCount < maxCount ? `${minCount}〜${maxCount}種アップ` : `${item.count}種アップ`}
                       {hasPriorities
@@ -3020,8 +3023,13 @@ export function GrowthMemo() {
           currentCount={recList.timing === "now" ? currentCount : nextCount}
           priorityStats={activePriorities}
           currentPriorityCount={recList.timing === "now" ? currentPriorityCount : nextPriorityCount}
-          onPick={(name) => {
-            changeClass(name);
+          onPick={(item) => {
+            if (item.mountSwitch) {
+              const best = item.variants.find((variant) => variant.mount);
+              if (best?.mount) setMount({ animal: best.mount.animal, affection: best.mount.affection });
+            } else {
+              changeClass(item.className);
+            }
             setRecList(null);
           }}
           onClose={() => setRecList(null)}
