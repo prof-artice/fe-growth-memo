@@ -223,6 +223,12 @@ describe("class recommendations", () => {
     assert.equal(candidateClassNames(45).length, 35);
     assert.equal(candidateClassNames(46).length, 51);
     assert.ok(!candidateClassNames(46).includes("ザ・ブレイド"));
+    // 神将は設定ONなら、レベルに関わらず候補に入る
+    assert.equal(candidateClassNames(46, true).length, 59);
+    assert.ok(candidateClassNames(46, true).includes("ザ・ブレイド"));
+    assert.ok(candidateClassNames(45, true).includes("ザ・ブレイド"));
+    assert.ok(candidateClassNames(10, true).includes("ザ・ブレイド"));
+    assert.ok(candidateClassNames(5, true).includes("ザ・ブレイド"));
   });
 
   it("recommends only classes that grow more stats than the current one", () => {

@@ -288,8 +288,12 @@ export function grownStatCount(predicted: Record<StatId, boolean> | null): numbe
  * Lv1～5は平民のみ、Lv6～20は初級、Lv21～34は初級＋中級、
  * Lv35～45は初級＋中級＋上級、Lv46～は最上級まで。神将級は候補にしない。
  */
-export function candidateClassNames(level: number): string[] {
-  if (level <= 5) return ["平民"];
+export function candidateClassNames(level: number, includeDivine = false): string[] {
+  // 神将はレベル帯に関係なく、設定（チェック）だけで候補に入れる。
+  const divine = includeDivine
+    ? Object.keys(CLASS_GROWTH).filter((name) => (CLASS_TIER[name] ?? "") === "神将")
+    : [];
+  if (level <= 5) return ["平民", ...divine];
   const tiers =
     level <= 20
       ? ["初級"]
@@ -298,7 +302,7 @@ export function candidateClassNames(level: number): string[] {
         : level <= 45
           ? ["初級", "中級", "上級"]
           : ["初級", "中級", "上級", "最上級"];
-  return Object.keys(CLASS_GROWTH).filter((name) => tiers.includes(CLASS_TIER[name] ?? ""));
+  return [...Object.keys(CLASS_GROWTH).filter((name) => tiers.includes(CLASS_TIER[name] ?? "")), ...divine];
 }
 
 export type RecommendationVariant = {
@@ -350,6 +354,7 @@ export function classRecommendations(
   level: number,
   mount?: MountSelection | null,
   priorityStats?: readonly StatId[],
+  includeDivine = false,
 ): ClassRecommendation[] {
   const current = predictGrowth(seedText, unitName, currentClassName, { mount, level });
   if (!current) return [];
@@ -392,7 +397,7 @@ export function classRecommendations(
       });
     }
   }
-  for (const className of candidateClassNames(level)) {
+  for (const className of candidateClassNames(level, includeDivine)) {
     if (className === currentClassName) continue;
     const baseGrown = predictGrowth(seedText, unitName, className, { level });
     if (!baseGrown) continue;
