@@ -183,13 +183,17 @@ describe("skill and animal bonuses (solver master data)", () => {
   it("applies the charioteer's path by level for 戦車兵", () => {
     assert.deepEqual(inOrder("ムウ", "戦車兵"), [60, 55, 20, 65, 45, 35, 50, 30, 50]);
     assert.deepEqual(inOrder("ムウ", "戦車兵", { level: 34 }), [60, 55, 20, 65, 45, 35, 50, 30, 50]);
-    assert.deepEqual(inOrder("ムウ", "戦車兵", { level: 35 }), [70, 60, 25, 70, 50, 35, 60, 30, 55]);
-    assert.deepEqual(inOrder("ムウ", "戦車兵", { level: 45 }), [70, 70, 25, 75, 50, 40, 70, 35, 60]);
+    // 補正はレベルアップ前のレベルが基準：到達35ではまだ効かず、36から第1段階
+    assert.deepEqual(inOrder("ムウ", "戦車兵", { level: 35 }), [60, 55, 20, 65, 45, 35, 50, 30, 50]);
+    assert.deepEqual(inOrder("ムウ", "戦車兵", { level: 36 }), [70, 60, 25, 70, 50, 35, 60, 30, 55]);
+    assert.deepEqual(inOrder("ムウ", "戦車兵", { level: 45 }), [70, 60, 25, 70, 50, 35, 60, 30, 55]);
+    assert.deepEqual(inOrder("ムウ", "戦車兵", { level: 46 }), [70, 70, 25, 75, 50, 40, 70, 35, 60]);
   });
 
   it("applies the elephant rider's path at level 45 for 戦象兵", () => {
     assert.deepEqual(inOrder("ムウ", "戦象兵"), [70, 60, 20, 70, 40, 35, 55, 25, 50]);
-    assert.deepEqual(inOrder("ムウ", "戦象兵", { level: 45 }), [80, 70, 20, 80, 40, 35, 65, 35, 50]);
+    assert.deepEqual(inOrder("ムウ", "戦象兵", { level: 45 }), [70, 60, 20, 70, 40, 35, 55, 25, 50]);
+    assert.deepEqual(inOrder("ムウ", "戦象兵", { level: 46 }), [80, 70, 20, 80, 40, 35, 65, 35, 50]);
   });
 
   it("doubles the animal bonus for 戦車兵 and ignores mismatched animals", () => {
@@ -266,6 +270,20 @@ describe("class recommendations with priorities and mount sorting", () => {
     );
   });
 
+  it("includes a mount switch of the current class when an animal grows more", () => {
+    const recs = classRecommendations("12345678", "カイ", "戦車兵", 10, null);
+    const sw = recs.find((rec) => rec.mountSwitch);
+    assert.ok(sw);
+    assert.equal(sw.className, "戦車兵");
+    assert.equal(sw.count, 5);
+    assert.equal(sw.maxCount, 6);
+    assert.equal(sw.variants[0]?.mount, null);
+    assert.ok(sw.variants.slice(1).every((variant) => variant.mount && variant.count === 6));
+    // すでに最良の動物に乗っていれば、乗り換え候補は出ない
+    const mounted = classRecommendations("12345678", "カイ", "戦車兵", 10, { animal: "黒馬", affection: 5 });
+    assert.ok(!mounted.some((rec) => rec.mountSwitch));
+  });
+
   it("recommends a class that beats the current one on priority stats alone", () => {
     const without = classRecommendations("538453DF", "カイ", "平民", 6, null);
     assert.ok(!without.some((rec) => rec.className === "呪い師"));
@@ -308,7 +326,7 @@ describe("recorded class name", () => {
   });
 
   it("predicts with the recorded class, falling back to 平民 when unset", () => {
-    const withClass = predictGrowth("12345678", "ムウ", "戦車兵", { level: 45 });
+    const withClass = predictGrowth("12345678", "ムウ", "戦車兵", { level: 46 });
     const legacy = predictGrowth("12345678", "ムウ", "平民");
     assert.ok(withClass && legacy);
     assert.notDeepEqual(withClass, legacy);
