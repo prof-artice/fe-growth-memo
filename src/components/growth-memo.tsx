@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { ArrowUpDown, GripVertical, Mic, Pin, RotateCcw, Search } from "lucide-react";
+import { ArrowUpDown, GripVertical, Mic, Pin, RotateCcw, Search, Settings } from "lucide-react";
 import {
   CLASS_RANKS,
   CLASSES,
@@ -109,6 +109,12 @@ type SaveState = {
   part3?: boolean;
   notes?: Record<string, string>;
   priorities?: Record<string, StatId[]>;
+  settings?: {
+    showSeedValues?: boolean;
+    showSeedOps?: boolean;
+    includeDivine?: boolean;
+    autoScrollSearch?: boolean;
+  };
 };
 
 type UndoSnap = {
@@ -216,6 +222,12 @@ function sanitizeSave(value: unknown): SaveState {
       part3: parsed.part3 === true,
       notes,
       priorities,
+      settings: {
+        showSeedValues: parsed.settings?.showSeedValues === true,
+        showSeedOps: parsed.settings?.showSeedOps === true,
+        includeDivine: parsed.settings?.includeDivine === true,
+        autoScrollSearch: parsed.settings?.autoScrollSearch !== false,
+      },
     };
   }
 }
@@ -528,6 +540,108 @@ function MountPicker({
               </button>
             ))}
           </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SettingsDialog({
+  part3,
+  showSeedValues,
+  showSeedOps,
+  includeDivine,
+  autoScrollSearch,
+  onTogglePart3,
+  onToggleSetting,
+  onClose,
+}: {
+  part3: boolean;
+  showSeedValues: boolean;
+  showSeedOps: boolean;
+  includeDivine: boolean;
+  autoScrollSearch: boolean;
+  onTogglePart3: (checked: boolean) => void;
+  onToggleSetting: (
+    key: "showSeedValues" | "showSeedOps" | "includeDivine" | "autoScrollSearch",
+    checked: boolean,
+  ) => void;
+  onClose: () => void;
+}) {
+  const rows: {
+    label: string;
+    description: string;
+    checked: boolean;
+    onChange: (checked: boolean) => void;
+  }[] = [
+    {
+      label: "第三部",
+      description: "第三部では最低保証（K）が0になります",
+      checked: part3,
+      onChange: onTogglePart3,
+    },
+    {
+      label: "Seed成長値を表示",
+      description: "予測に成長値（抽選値と成長率）を併記します",
+      checked: showSeedValues,
+      onChange: (checked) => onToggleSetting("showSeedValues", checked),
+    },
+    {
+      label: "Seed関連操作を表示",
+      description: "「Seedを1つ飛ばす」「前シードから自動計算」「Seedを削除」のボタンを表示します",
+      checked: showSeedOps,
+      onChange: (checked) => onToggleSetting("showSeedOps", checked),
+    },
+    {
+      label: "神将職を転職候補に含める",
+      description: "レベルに関わらず、神将職も転職推奨の候補にします",
+      checked: includeDivine,
+      onChange: (checked) => onToggleSetting("includeDivine", checked),
+    },
+    {
+      label: "名前検索時に一覧を自動スクロール",
+      description: "キャラを選択すると、一覧でそのキャラが中央に来るようスクロールします",
+      checked: autoScrollSearch,
+      onChange: (checked) => onToggleSetting("autoScrollSearch", checked),
+    },
+  ];
+  return (
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="設定"
+        className="flex max-h-[85dvh] w-full max-w-3xl flex-col rounded-2xl border border-border bg-bg shadow-xl"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-center justify-between gap-3 px-4 pt-4">
+          <h2 className="font-display text-xl font-bold text-fg">設定</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-10 rounded-full border border-border bg-surface px-3 text-sm font-medium text-fg"
+          >
+            閉じる
+          </button>
+        </div>
+        <div className="mt-2 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 pb-6">
+          {rows.map((row) => (
+            <label
+              key={row.label}
+              className="flex cursor-pointer items-center gap-3 rounded-xl bg-surface-2 px-3 py-3"
+            >
+              <input
+                type="checkbox"
+                checked={row.checked}
+                onChange={(event) => row.onChange(event.target.checked)}
+                className="size-5 shrink-0 accent-emerald-500"
+              />
+              <span className="min-w-0">
+                <span className="block text-sm font-bold text-fg">{row.label}</span>
+                <span className="block text-xs text-muted">{row.description}</span>
+              </span>
+            </label>
+          ))}
         </div>
       </div>
     </div>
@@ -879,7 +993,13 @@ export function GrowthMemo() {
   const [statDraft, setStatDraft] = useState<Partial<Record<StatId, string>>>({});
   const [pickingClass, setPickingClass] = useState(false);
   const [seedPadOpen, setSeedPadOpen] = useState(false);
-  const [showSeedValues, setShowSeedValues] = useState(false);
+  const showSeedValues = state.settings?.showSeedValues === true;
+  const showSeedOps = state.settings?.showSeedOps === true;
+  const includeDivine = state.settings?.includeDivine === true;
+  const autoScrollSearch = state.settings?.autoScrollSearch !== false;
+  const [showSettings, setShowSettings] = useState(false);
+  const chipRefs = useRef(new Map<string, HTMLButtonElement>());
+  const pendingScrollRef = useRef<string | null>(null);
   const [nextSeedCleared, setNextSeedCleared] = useState(false);
   useEffect(() => {
     setNextSeedCleared(false);
@@ -1054,7 +1174,15 @@ export function GrowthMemo() {
     focusRecord(name, focusMode, false);
     setQuery("");
     setVoiceNote("");
+    if (autoScrollSearch) pendingScrollRef.current = name;
   }
+
+  useEffect(() => {
+    const name = pendingScrollRef.current;
+    if (!name) return;
+    pendingScrollRef.current = null;
+    chipRefs.current.get(name)?.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+  }, [state.active, query]);
 
   function chooseFocus(mode: RecordFocus) {
     setFocusMode(mode);
@@ -1484,8 +1612,8 @@ export function GrowthMemo() {
   const prevSeedForFocus = editing === null ? null : seedFromPrevious(levels, editing);
   const nextSeedText = focusSeedValue === null ? undefined : formatSeed(stepSeed(focusSeedValue));
   const activePriorities = state.priorities?.[state.active] ?? [];
-  const currentRecs = classRecommendations(focusSeed, state.active, activeClass.name, focusLevel.after, activeClassMount, activePriorities);
-  const nextRecs = classRecommendations(nextSeedText, state.active, activeClass.name, focusLevel.after + 1, activeClassMount, activePriorities);
+  const currentRecs = classRecommendations(focusSeed, state.active, activeClass.name, focusLevel.after, activeClassMount, activePriorities, includeDivine);
+  const nextRecs = classRecommendations(nextSeedText, state.active, activeClass.name, focusLevel.after + 1, activeClassMount, activePriorities, includeDivine);
   const currentCount = grownStatCount(predicted);
   const currentPriorityCount = priorityGrownCount(predicted, activePriorities);
   const nextPrediction = predictGrowth(nextSeedText, state.active, activeClass.name, {
@@ -1495,6 +1623,13 @@ export function GrowthMemo() {
   });
   const nextCount = grownStatCount(nextPrediction);
   const nextPriorityCount = priorityGrownCount(nextPrediction, activePriorities);
+
+  function updateSetting(
+    key: "showSeedValues" | "showSeedOps" | "includeDivine" | "autoScrollSearch",
+    value: boolean,
+  ) {
+    setState((current) => ({ ...current, settings: { ...(current.settings ?? {}), [key]: value } }));
+  }
 
   function togglePriority(id: StatId) {
     setState((current) => {
@@ -2084,6 +2219,14 @@ export function GrowthMemo() {
           >
             <ArrowUpDown className="size-5" aria-hidden="true" />
           </button>
+          <button
+            type="button"
+            onClick={() => setShowSettings(true)}
+            aria-label="設定"
+            className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-border bg-surface text-fg"
+          >
+            <Settings className="size-5" aria-hidden="true" />
+          </button>
         </div>
         <p className="mt-2 min-h-5 text-sm text-gold" aria-live="polite">
           {voiceNote}
@@ -2094,6 +2237,10 @@ export function GrowthMemo() {
             return (
               <button
                 key={unit.name}
+                ref={(element) => {
+                  if (element) chipRefs.current.set(unit.name, element);
+                  else chipRefs.current.delete(unit.name);
+                }}
                 type="button"
                 onClick={() => selectUnit(unit.name)}
                 className={"h-11 shrink-0 rounded-full px-3 text-sm font-medium " + (on ? "bg-primary text-primary-fg" : "bg-surface-2 text-fg")}
@@ -2306,18 +2453,7 @@ export function GrowthMemo() {
         </div>
         <div className="mt-3">
           <div className="flex items-center justify-between gap-2">
-            <p className="flex items-center gap-2 text-xs text-muted">
-              Seed（成長予測）
-              <label className="flex cursor-pointer items-center gap-1 font-bold text-fg">
-                <input
-                  type="checkbox"
-                  checked={state.part3 === true}
-                  onChange={(event) => setState((current) => ({ ...current, part3: event.target.checked }))}
-                  className="size-4 shrink-0 accent-emerald-500"
-                />
-                第三部
-              </label>
-            </p>
+            <p className="flex items-center gap-2 text-xs text-muted">Seed（成長予測）</p>
             {focusSeed ? (
               predicted ? (
                 <p className="text-xs font-bold text-predict">予測を表示中</p>
@@ -2381,46 +2517,41 @@ export function GrowthMemo() {
           <p className="mt-1 text-xs text-muted">
             Seedを入力すると、その回から自動で進みます。修正すると、それ以降の回のSeedを再計算します。
           </p>
-          <div className="mt-2 grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={skipSeed}
-              disabled={focusSeedValue === null}
-              className="h-11 rounded-xl border border-border bg-surface-2 text-sm font-bold text-fg disabled:cursor-not-allowed disabled:text-muted"
-            >
-              Seedを1つ飛ばす
-            </button>
-            <button
-              type="button"
-              onClick={fillSeedFromPrevious}
-              disabled={editing === null ? !autoSeed : !prevSeedForFocus}
-              className="h-11 rounded-xl border border-border bg-surface-2 text-sm font-bold text-fg disabled:cursor-not-allowed disabled:text-muted"
-            >
-              前シードから自動計算
-            </button>
-          </div>
-          <div className="mt-2 flex items-stretch gap-2">
-            <label className="flex h-10 flex-1 cursor-pointer items-center gap-2 rounded-xl border border-border bg-surface-2 px-3 text-xs font-bold text-fg">
-              <input
-                type="checkbox"
-                checked={showSeedValues}
-                onChange={(event) => setShowSeedValues(event.target.checked)}
-                className="size-4 shrink-0 accent-emerald-500"
-              />
-              Seed成長値を表示
-            </label>
-            <button
-              type="button"
-              onClick={deleteSeed}
-              disabled={editing === null ? !draft.seed && !autoSeed : !levels[editing]?.seed}
-              className="h-10 flex-1 rounded-xl border border-border bg-surface-2 text-xs font-bold text-fg disabled:cursor-not-allowed disabled:text-muted"
-            >
-              Seedを削除
-            </button>
-          </div>
-          <p className="mt-1 text-xs text-muted">
-            記録は残したまま、この回のSeedを飛ばして以降のSeedを1つずつ前へずらします。
-          </p>
+          {showSeedOps ? (
+            <>
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={skipSeed}
+                  disabled={focusSeedValue === null}
+                  className="h-11 rounded-xl border border-border bg-surface-2 text-sm font-bold text-fg disabled:cursor-not-allowed disabled:text-muted"
+                >
+                  Seedを1つ飛ばす
+                </button>
+                <button
+                  type="button"
+                  onClick={fillSeedFromPrevious}
+                  disabled={editing === null ? !autoSeed : !prevSeedForFocus}
+                  className="h-11 rounded-xl border border-border bg-surface-2 text-sm font-bold text-fg disabled:cursor-not-allowed disabled:text-muted"
+                >
+                  前シードから自動計算
+                </button>
+              </div>
+              <div className="mt-2">
+                <button
+                  type="button"
+                  onClick={deleteSeed}
+                  disabled={editing === null ? !draft.seed && !autoSeed : !levels[editing]?.seed}
+                  className="h-10 w-full rounded-xl border border-border bg-surface-2 text-xs font-bold text-fg disabled:cursor-not-allowed disabled:text-muted"
+                >
+                  Seedを削除
+                </button>
+              </div>
+              <p className="mt-1 text-xs text-muted">
+                記録は残したまま、この回のSeedを飛ばして以降のSeedを1つずつ前へずらします。
+              </p>
+            </>
+          ) : null}
         </div>
         {editing !== null ? (
           <p className="mt-2 text-xs text-muted">
@@ -3013,6 +3144,18 @@ export function GrowthMemo() {
             setMount(name ? { animal: name, affection: displayMount?.animal === name ? displayMount.affection : 5 } : null)
           }
           onClose={() => setPickingAnimal(false)}
+        />
+      ) : null}
+      {showSettings ? (
+        <SettingsDialog
+          part3={state.part3 === true}
+          showSeedValues={showSeedValues}
+          showSeedOps={showSeedOps}
+          includeDivine={includeDivine}
+          autoScrollSearch={autoScrollSearch}
+          onTogglePart3={(checked) => setState((current) => ({ ...current, part3: checked }))}
+          onToggleSetting={updateSetting}
+          onClose={() => setShowSettings(false)}
         />
       ) : null}
       {recList ? (
