@@ -2,6 +2,7 @@
 
 『ファイアーエムブレム 万紫千紅』のレベルアップ成長を記録するアプリです。
 
+- GitHub pages版: https://prof-artice.github.io/fe-growth-memo/
 - Android版: このリポジトリの手順で APK を作成できます（下記「APKの作成手順」）
 
 記録データはブラウザ（アプリ内 WebView）の localStorage に保存されます。
