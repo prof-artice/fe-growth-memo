@@ -71,6 +71,7 @@ import {
   type MountSelection,
 } from "@/lib/growth-seed";
 import { ANIMAL_TYPE_LABEL, CLASS_ANIMAL, animalByName, animalsOfType, type AnimalType } from "@/lib/growth-animals";
+import { LICENSE_SECTIONS } from "@/lib/licenses";
 import {
   createSeedScanWorker,
   serializePrepared,
@@ -546,6 +547,42 @@ function MountPicker({
   );
 }
 
+function LicenseDialog({ onClose }: { onClose: () => void }) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="ライセンス"
+        className="flex max-h-[85dvh] w-full max-w-3xl flex-col rounded-2xl border border-border bg-bg shadow-xl"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-center justify-between gap-3 px-4 pt-4">
+          <h2 className="font-display text-xl font-bold text-fg">ライセンス</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-10 rounded-full border border-border bg-surface px-3 text-sm font-medium text-fg"
+          >
+            閉じる
+          </button>
+        </div>
+        <div className="mt-2 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 pb-6">
+          {LICENSE_SECTIONS.map((section) => (
+            <section key={section.title}>
+              <h3 className="text-sm font-bold text-fg">{section.title}</h3>
+              {section.note ? <p className="mt-1 text-xs text-muted">{section.note}</p> : null}
+              <pre className="mt-2 whitespace-pre-wrap rounded-xl bg-surface-2 px-3 py-3 font-mono text-[11px] leading-relaxed text-fg">
+                {section.text}
+              </pre>
+            </section>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function SettingsDialog({
   part3,
   showSeedValues,
@@ -554,6 +591,7 @@ function SettingsDialog({
   autoScrollSearch,
   onTogglePart3,
   onToggleSetting,
+  onShowLicenses,
   onClose,
 }: {
   part3: boolean;
@@ -566,6 +604,7 @@ function SettingsDialog({
     key: "showSeedValues" | "showSeedOps" | "includeDivine" | "autoScrollSearch",
     checked: boolean,
   ) => void;
+  onShowLicenses: () => void;
   onClose: () => void;
 }) {
   const rows: {
@@ -625,6 +664,16 @@ function SettingsDialog({
           </button>
         </div>
         <div className="mt-2 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 pb-6">
+          <button
+            type="button"
+            onClick={onShowLicenses}
+            className="rounded-xl bg-surface-2 px-3 py-3 text-left text-sm font-bold text-fg"
+          >
+            ライセンスを表示
+            <span className="block text-xs font-normal text-muted">
+              このアプリと、移植元の FEFWRNGSolver のライセンス（MIT）です
+            </span>
+          </button>
           {rows.map((row) => (
             <label
               key={row.label}
@@ -998,6 +1047,7 @@ export function GrowthMemo() {
   const includeDivine = state.settings?.includeDivine === true;
   const autoScrollSearch = state.settings?.autoScrollSearch !== false;
   const [showSettings, setShowSettings] = useState(false);
+  const [showLicenses, setShowLicenses] = useState(false);
   const chipRefs = useRef(new Map<string, HTMLButtonElement>());
   const pendingScrollRef = useRef<string | null>(null);
   const [nextSeedCleared, setNextSeedCleared] = useState(false);
@@ -3155,9 +3205,14 @@ export function GrowthMemo() {
           autoScrollSearch={autoScrollSearch}
           onTogglePart3={(checked) => setState((current) => ({ ...current, part3: checked }))}
           onToggleSetting={updateSetting}
+          onShowLicenses={() => {
+            setShowSettings(false);
+            setShowLicenses(true);
+          }}
           onClose={() => setShowSettings(false)}
         />
       ) : null}
+      {showLicenses ? <LicenseDialog onClose={() => setShowLicenses(false)} /> : null}
       {recList ? (
         <RecommendationDialog
           timing={recList.timing}
