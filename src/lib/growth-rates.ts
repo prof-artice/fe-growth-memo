@@ -5,7 +5,7 @@
  * 名前はこのアプリの名簿に合わせ、イシュマール（男/女・同値）を「イシュマール」に統合し、
  * 「平民・貴族」は「平民」として登録する。
  * 個人成長率の保証フラグは「第3部より前で最低2種の上昇保証があるか」。
- * アンナはソルバーにデータが無いため、実測値（平民時＝個人成長率）を登録している。
+ * アンナはFEFWRNGSolverにデータが無いため、実測値（平民時＝個人成長率）を登録している。
  */
 import type { StatId } from "./growth.ts";
 
@@ -374,7 +374,7 @@ export const CLASS_GROWTH: Record<string, GrowthRates> = {
   },
 };
 
-/** 兵種の階級（ソルバーの ClassTier に対応）。 */
+/** 兵種の階級（FEFWRNGSolverの ClassTier に対応）。 */
 export const CLASS_TIER: Record<string, string> = {
   "平民": "初級",
   "闘士": "初級",
