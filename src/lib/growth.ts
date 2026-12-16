@@ -227,9 +227,7 @@ export const KAI_ROSTER: Unit[] = [
   { name: "アスワン", readings: ["あすわん"] },
   { name: "タホウニア", readings: ["たほうにあ"] },
   { name: "クラプカ", readings: ["くらぷか"] },
-  { name: "アウロラ", readings: ["あうろら"] },
-  { name: "スミルノス", readings: ["すみるのす"] },
-  { name: "ジュラ", readings: ["じゅら"] },
+  { name: "アンナ", readings: ["あんな"] },
 ];
 
 const TRAIL =

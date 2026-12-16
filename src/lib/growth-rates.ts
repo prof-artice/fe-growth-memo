@@ -5,6 +5,7 @@
  * 名前はこのアプリの名簿に合わせ、イシュマール（男/女・同値）を「イシュマール」に統合し、
  * 「平民・貴族」は「平民」として登録する。
  * 個人成長率の保証フラグは「第3部より前で最低2種の上昇保証があるか」。
+ * アンナはFEFWRNGSolverにデータが無いため、実測値（平民時＝個人成長率）を登録している。
  */
 import type { StatId } from "./growth.ts";
 
@@ -264,6 +265,10 @@ export const UNIT_GROWTH: Record<string, UnitGrowthInfo> = {
   クラプカ: {
     rates: { hp: 40, str: 40, mag: 10, spd: 25, skl: 45, def: 50, res: 15, lck: 25, cha: 35 },
     guarantee: false,
+  },
+  アンナ: {
+    rates: { hp: 35, str: 35, mag: 35, spd: 40, skl: 40, def: 30, res: 35, lck: 50, cha: 35 },
+    guarantee: true,
   },
 };
 
