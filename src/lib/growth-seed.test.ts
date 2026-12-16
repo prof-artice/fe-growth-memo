@@ -117,9 +117,14 @@ describe("growth rate catalog", () => {
     const rates = effectiveGrowthRates("ゴライアス", "ドルイド");
     assert.equal(rates?.mag, 35);
     assert.equal(guaranteedStatCount("カイ"), 2);
+    // アンナ（実測値で登録）: 平民時の実効成長率が個人成長率と一致する
+    assert.deepEqual(effectiveGrowthRates("アンナ", "平民"), {
+      hp: 35, str: 35, mag: 35, spd: 40, skl: 40, def: 30, res: 35, lck: 50, cha: 35,
+    });
+    assert.equal(guaranteedStatCount("アンナ"), 2);
     assert.equal(guaranteedStatCount("イシュマール"), 0);
-    assert.equal(guaranteedStatCount("アウロラ"), null);
-    assert.equal(effectiveGrowthRates("アウロラ", "平民"), null);
+    assert.equal(guaranteedStatCount("名簿外キャラ"), null);
+    assert.equal(effectiveGrowthRates("名簿外キャラ", "平民"), null);
   });
 });
 
@@ -169,7 +174,7 @@ describe("seed chaining on records", () => {
     const predicted = predictGrowth(formatSeed(0), "カイ", "平民");
     assert.notEqual(predicted, null);
     assert.equal(predictGrowth(undefined, "カイ", "平民"), null);
-    assert.equal(predictGrowth(formatSeed(0), "アウロラ", "平民"), null);
+    assert.equal(predictGrowth(formatSeed(0), "名簿外キャラ", "平民"), null);
   });
 });
 

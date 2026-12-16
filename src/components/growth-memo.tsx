@@ -1283,11 +1283,14 @@ export function GrowthMemo() {
     if (editing === null || levels[editing]?.confirmed) return;
     const removed = editing + 1;
     const nextRows = skippedRecord(levels, editing);
+    // 選択中のレベル位置に留まる。前詰めで同じ位置に来た記録を選択し、
+    // 最後の記録を消した場合はそのレベルの新規入力欄になる。
+    const nextRow = nextRows[editing];
     remember(
       `${removed}回目を消し、以降を前へ詰めました`,
       { ...state, records: { ...state.records, [state.active]: nextRows } },
-      null,
-      emptyGrowth(),
+      nextRow ? editing : null,
+      nextRow ? { ...nextRow } : emptyGrowth(),
     );
   }
 
