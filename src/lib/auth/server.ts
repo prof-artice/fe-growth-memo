@@ -161,6 +161,8 @@ const grokOAuthPlugin = authConfigured
         authorizationUrl: grokAuthorizationUrl,
         tokenUrl: grokTokenUrl,
         userInfoUrl: grokUserInfoUrl,
+        // Preserve the broker account key used by Generic OAuth before 1.7.
+        accountSubject: ({ profile }) => profile.id ?? profile.sub ?? "",
         scopes: ["openid", "profile", "email"],
         // `prompt: "login"` forces the broker to re-authenticate against the
         // upstream on every sign-in instead of silently reusing an existing
