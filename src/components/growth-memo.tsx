@@ -1,13 +1,25 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { ArrowUpDown, GripVertical, Mic, Pin, RotateCcw, Search, Settings } from "lucide-react";
 import {
   CLASS_RANKS,
-  CLASSES,
   classInfo,
   classesInRank,
   raiseInitialsForClass,
   type ClassRank,
 } from "@/lib/classes";
+import {
+  INITIAL_APP,
+  PROTAGONISTS,
+  isAppSaveShape,
+  protagonistName,
+  sanitizeAppSave,
+  sanitizeSave,
+  sanitizeSettings,
+  saveWithoutSettings,
+  type AppSave,
+  type ProtagonistId,
+  type SaveState,
+} from "@/lib/app-save";
 import {
   DEFAULT_AFTER_LEVEL,
   KAI_ROSTER,
@@ -30,7 +42,6 @@ import {
   normalizeSpeech,
   orderUnits,
   parseGrowthTable,
-  sanitizeGrowth,
   statBefore,
   statChangeLabel,
   applyConfirmed,
@@ -41,7 +52,6 @@ import {
   type Growth,
   type RecordFocus,
   type StatId,
-  type Unit,
 } from "@/lib/growth";
 import {
   applyClassChange,
@@ -79,10 +89,56 @@ import {
   type SeedScanRequest,
 } from "@/lib/seed-scan-worker";
 
+/** 主人公分離前の保存キー。読み取り専用で、見つかればカイ編として引き継ぐ。 */
 const STORAGE_KEY = "fe-kai-growth-v1";
+/** 主人公分離後の保存キー。 */
+const STORAGE_KEY_V2 = "fe-growth-v2";
 const FOCUS_KEY = "fe-kai-growth-focus";
 const PIN_KEY = "fe-kai-growth-pin";
 const WAKE_KEY = "fe-kai-wake-seconds";
+
+/**
+ * 主人公ごとの背景テーマ。目が痛くならないよう、どれも暗めの色調にしている。
+ * styles.css の --color-* を上書きして使う。
+ */
+const PROTAGONIST_THEMES: Record<ProtagonistId, { accent: string; vars: Record<string, string> }> = {
+  kai: {
+    accent: "#6ea8e8",
+    vars: {
+      "--color-bg": "#0c1420",
+      "--color-surface": "#15202f",
+      "--color-surface-2": "#1d2b3f",
+      "--color-border": "#2b3f59",
+    },
+  },
+  dietrich: {
+    accent: "#a78bdb",
+    vars: {
+      "--color-bg": "#150f1f",
+      "--color-surface": "#20172f",
+      "--color-surface-2": "#2b1f40",
+      "--color-border": "#3f2f5c",
+    },
+  },
+  theodora: {
+    accent: "#d8a94e",
+    vars: {
+      "--color-bg": "#1a1409",
+      "--color-surface": "#28200f",
+      "--color-surface-2": "#352a15",
+      "--color-border": "#4f3f1f",
+    },
+  },
+  leda: {
+    accent: "#e07bbd",
+    vars: {
+      "--color-bg": "#1d0e18",
+      "--color-surface": "#2b1624",
+      "--color-surface-2": "#3a1e31",
+      "--color-border": "#54304a",
+    },
+  },
+};
 /** リリースビルド時に build.sh が実際のバージョンへ置き換えるプレースホルダ。 */
 const APP_VERSION = "__APP_VERSION__";
 
@@ -98,29 +154,9 @@ function readWakeSeconds(): number | null {
   }
 }
 
-type SaveState = {
-  active: string;
-  records: Record<string, Growth[]>;
-  bases: Record<string, number>;
-  extras: Unit[];
-  order: string[];
-  stats: Record<string, Partial<Record<StatId, number>>>;
-  classes: Record<string, string>;
-  mounts: Record<string, MountSelection>;
-  part3?: boolean;
-  notes?: Record<string, string>;
-  priorities?: Record<string, StatId[]>;
-  settings?: {
-    showSeedValues?: boolean;
-    showSeedOps?: boolean;
-    includeDivine?: boolean;
-    autoScrollSearch?: boolean;
-  };
-};
-
 type UndoSnap = {
   label: string;
-  state: SaveState;
+  app: AppSave;
   editing: number | null;
   draft: Growth;
 };
@@ -130,119 +166,17 @@ type InstallPrompt = Event & {
   userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
 };
 
-const INITIAL: SaveState = {
-  active: KAI_ROSTER[0]?.name ?? "カイ",
-  records: {},
-  bases: {},
-  extras: [],
-  order: [],
-  stats: {},
-  classes: {},
-  mounts: {},
-};
-
-function sanitizeSave(value: unknown): SaveState {
-  {
-    const parsed = (value && typeof value === "object" ? value : {}) as Partial<SaveState>;
-    const records: Record<string, Growth[]> = {};
-    if (parsed.records && typeof parsed.records === "object") {
-      for (const [name, rows] of Object.entries(parsed.records)) {
-        if (!Array.isArray(rows)) continue;
-        records[name] = rows.map(sanitizeGrowth).filter((row): row is Growth => row !== null);
-      }
-    }
-    const bases: Record<string, number> = {};
-    if (parsed.bases && typeof parsed.bases === "object") {
-      for (const [name, value] of Object.entries(parsed.bases)) {
-        if (typeof value === "number") bases[name] = clampAfterLevel(value);
-      }
-    }
-    const extras = Array.isArray(parsed.extras)
-      ? parsed.extras.filter(
-          (unit): unit is Unit =>
-            !!unit && typeof unit === "object" && typeof unit.name === "string" && Array.isArray(unit.readings),
-        )
-      : [];
-    const order = Array.isArray(parsed.order) ? parsed.order.filter((name): name is string => typeof name === "string") : [];
-    const stats: Record<string, Partial<Record<StatId, number>>> = {};
-    if (parsed.stats && typeof parsed.stats === "object") {
-      for (const [name, sheet] of Object.entries(parsed.stats)) {
-        if (!sheet || typeof sheet !== "object") continue;
-        const next: Partial<Record<StatId, number>> = {};
-        for (const stat of STATS) {
-          const value = (sheet as Record<string, unknown>)[stat.id];
-          if (typeof value === "number" && Number.isFinite(value)) next[stat.id] = clampStatValue(value);
-        }
-        if (Object.keys(next).length > 0) stats[name] = next;
-      }
-    }
-    const classes: Record<string, string> = {};
-    if (parsed.classes && typeof parsed.classes === "object") {
-      for (const [name, value] of Object.entries(parsed.classes)) {
-        if (typeof value === "string" && CLASSES.some((item) => item.name === value)) classes[name] = value;
-      }
-    }
-    const mounts: Record<string, MountSelection> = {};
-    if (parsed.mounts && typeof parsed.mounts === "object") {
-      for (const [name, value] of Object.entries(parsed.mounts)) {
-        if (!value || typeof value !== "object") continue;
-        const entry = value as { animal?: unknown; affection?: unknown };
-        if (typeof entry.animal !== "string" || !animalByName(entry.animal)) continue;
-        const affection =
-          typeof entry.affection === "number" && Number.isFinite(entry.affection)
-            ? Math.min(5, Math.max(0, Math.floor(entry.affection)))
-            : 5;
-        mounts[name] = { animal: entry.animal, affection };
-      }
-    }
-    const notes: Record<string, string> = {};
-    if (parsed.notes && typeof parsed.notes === "object") {
-      for (const [name, value] of Object.entries(parsed.notes)) {
-        if (typeof value === "string" && value.length > 0) notes[name] = value.slice(0, 2000);
-      }
-    }
-    const priorities: Record<string, StatId[]> = {};
-    if (parsed.priorities && typeof parsed.priorities === "object") {
-      for (const [name, value] of Object.entries(parsed.priorities)) {
-        if (!Array.isArray(value)) continue;
-        const ids = value.filter(
-          (id): id is StatId => typeof id === "string" && STATS.some((stat) => stat.id === id),
-        );
-        if (ids.length > 0) priorities[name] = [...new Set(ids)];
-      }
-    }
-    return {
-      active: typeof parsed.active === "string" ? parsed.active : INITIAL.active,
-      records,
-      bases,
-      extras,
-      order,
-      stats,
-      classes,
-      mounts,
-      part3: parsed.part3 === true,
-      notes,
-      priorities,
-      settings: {
-        showSeedValues: parsed.settings?.showSeedValues === true,
-        showSeedOps: parsed.settings?.showSeedOps === true,
-        includeDivine: parsed.settings?.includeDivine === true,
-        autoScrollSearch: parsed.settings?.autoScrollSearch !== false,
-      },
-    };
-  }
-}
-
-function loadSave(): SaveState {
+function loadAppSave(): AppSave {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return INITIAL;
-    return sanitizeSave(JSON.parse(raw));
+    const raw = localStorage.getItem(STORAGE_KEY_V2);
+    if (raw) return sanitizeAppSave(JSON.parse(raw));
+    const legacy = localStorage.getItem(STORAGE_KEY);
+    if (legacy) return sanitizeAppSave(JSON.parse(legacy));
   } catch {
-    return INITIAL;
+    // 壊れた保存データは初期状態から始める
   }
+  return INITIAL_APP;
 }
-
 
 type SpeechRecLike = {
   lang: string;
@@ -1002,7 +936,18 @@ function ExtractedNames({
 
 export function GrowthMemo() {
   const [ready, setReady] = useState(false);
-  const [state, setState] = useState<SaveState>(INITIAL);
+  const [appSave, setAppSave] = useState<AppSave>(INITIAL_APP);
+  const protagonist = appSave.protagonist;
+  const state = appSave.slots[protagonist];
+  /** 選択中主人公のスロットだけを更新する（従来の setState と同じ使い方）。 */
+  function setState(next: SaveState | ((current: SaveState) => SaveState)) {
+    setAppSave((current) => {
+      const slot = current.slots[current.protagonist];
+      const resolved = typeof next === "function" ? (next as (value: SaveState) => SaveState)(slot) : next;
+      if (resolved === slot) return current;
+      return { ...current, slots: { ...current.slots, [current.protagonist]: resolved } };
+    });
+  }
   const [draft, setDraft] = useState<Growth>(emptyGrowth);
   const [editing, setEditing] = useState<number | null>(null);
   const [query, setQuery] = useState("");
@@ -1038,14 +983,16 @@ export function GrowthMemo() {
   const [sorting, setSorting] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [importNote, setImportNote] = useState("");
-  const [pendingRestore, setPendingRestore] = useState<SaveState | null>(null);
+  const [pendingRestore, setPendingRestore] = useState<
+    { kind: "full"; app: AppSave } | { kind: "legacy"; save: SaveState } | null
+  >(null);
   const [statDraft, setStatDraft] = useState<Partial<Record<StatId, string>>>({});
   const [pickingClass, setPickingClass] = useState(false);
   const [seedPadOpen, setSeedPadOpen] = useState(false);
-  const showSeedValues = state.settings?.showSeedValues === true;
-  const showSeedOps = state.settings?.showSeedOps === true;
-  const includeDivine = state.settings?.includeDivine === true;
-  const autoScrollSearch = state.settings?.autoScrollSearch !== false;
+  const showSeedValues = appSave.settings.showSeedValues === true;
+  const showSeedOps = appSave.settings.showSeedOps === true;
+  const includeDivine = appSave.settings.includeDivine === true;
+  const autoScrollSearch = appSave.settings.autoScrollSearch !== false;
   const [showSettings, setShowSettings] = useState(false);
   const [showLicenses, setShowLicenses] = useState(false);
   const chipRefs = useRef(new Map<string, HTMLButtonElement>());
@@ -1070,7 +1017,7 @@ export function GrowthMemo() {
   const recordsRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
-    setState(loadSave());
+    setAppSave(loadAppSave());
     setFocusMode(localStorage.getItem(FOCUS_KEY) === "latest" ? "latest" : "open");
     setNamePinned(localStorage.getItem(PIN_KEY) === "1");
     setWakeSeconds(readWakeSeconds());
@@ -1088,8 +1035,12 @@ export function GrowthMemo() {
 
   useEffect(() => {
     if (!ready) return;
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  }, [state, ready]);
+    localStorage.setItem(STORAGE_KEY_V2, JSON.stringify(appSave));
+  }, [appSave, ready]);
+
+  useEffect(() => {
+    document.body.style.background = PROTAGONIST_THEMES[protagonist].vars["--color-bg"];
+  }, [protagonist]);
 
   useEffect(() => {
     setSeedPadOpen(false);
@@ -1194,7 +1145,7 @@ export function GrowthMemo() {
   const shown = voiceOptions.length ? visible.filter((unit) => voiceOptions.includes(unit.name)) : visible;
 
   function remember(label: string, next: SaveState, nextEditing: number | null = editing, nextDraft: Growth = draft) {
-    setUndo({ label, state, editing, draft });
+    setUndo({ label, app: appSave, editing, draft });
     setState(next);
     setEditing(nextEditing);
     setDraft(nextDraft);
@@ -1296,10 +1247,35 @@ export function GrowthMemo() {
 
   function restoreUndo() {
     if (!undo) return;
-    setState({ ...undo.state, order: state.order });
+    const pid = undo.app.protagonist;
+    setAppSave({
+      ...undo.app,
+      slots: {
+        ...undo.app.slots,
+        [pid]: { ...undo.app.slots[pid], order: appSave.slots[pid].order },
+      },
+    });
     setEditing(undo.editing);
     setDraft(undo.draft);
     setUndo(null);
+  }
+
+  function switchProtagonist(next: ProtagonistId) {
+    if (next === protagonist) return;
+    setAppSave((current) => ({ ...current, protagonist: next }));
+    setUndo(null);
+    setEditing(null);
+    setDraft(emptyGrowth());
+    setStatDraft({});
+    setQuery("");
+    setPickingClass(false);
+    setPickingAnimal(false);
+    setRecList(null);
+    setSeedPadOpen(false);
+    setSeedSearchCandidates([]);
+    setSeedSearchNote("");
+    setConfirmClear(false);
+    window.scrollTo({ top: 0 });
   }
 
   function addFromQuery() {
@@ -1310,7 +1286,7 @@ export function GrowthMemo() {
       return;
     }
     const extra = { name, readings: [normalizeSpeech(name)] };
-    setUndo({ label: `${name}を追加しました`, state, editing, draft });
+    setUndo({ label: `${name}を追加しました`, app: appSave, editing, draft });
     setState((current) => ({
       ...current,
       active: name,
@@ -1497,7 +1473,12 @@ export function GrowthMemo() {
   }
 
   function clearAllRecords() {
-    remember("全員の成長記録を消しました", { ...state, records: {}, bases: {}, stats: {} }, null, emptyGrowth());
+    remember(
+      `${protagonistName(protagonist)}編の全員の成長記録を消しました`,
+      { ...state, records: {}, bases: {}, stats: {} },
+      null,
+      emptyGrowth(),
+    );
     setConfirmClear(false);
     setLowNames(null);
     setStatNames(null);
@@ -1510,7 +1491,7 @@ export function GrowthMemo() {
     const pad = (value: number) => String(value).padStart(2, "0");
     const filename = `fe-growth-memo-backup-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}.json`;
     const body = JSON.stringify(
-      { app: "fe-growth-memo", kind: "backup", version: 1, exportedAt: now.toISOString(), state },
+      { app: "fe-growth-memo", kind: "backup", version: 2, exportedAt: now.toISOString(), state: appSave },
       null,
       2,
     );
@@ -1547,14 +1528,32 @@ export function GrowthMemo() {
       setImportNote("このアプリのバックアップではありません");
       return;
     }
-    const restored = sanitizeSave(envelope.state !== undefined ? envelope.state : parsed);
-    setPendingRestore(restored);
-    setImportNote("バックアップを読み取りました。「復元する」を押すと、今のデータと入れ替わります");
+    const rawState = envelope.state !== undefined ? envelope.state : parsed;
+    if (isAppSaveShape(rawState)) {
+      setPendingRestore({ kind: "full", app: sanitizeAppSave(rawState) });
+      setImportNote("バックアップを読み取りました。「復元する」を押すと、全主人公のデータが入れ替わります");
+    } else {
+      // 主人公分離前のバックアップはカイ編のデータとして復元する
+      setPendingRestore({ kind: "legacy", save: sanitizeSave(rawState) });
+      setImportNote(
+        "旧形式のバックアップを読み取りました。「復元する」を押すと、カイ編のデータとして復元します（他の主人公のデータはそのままです）",
+      );
+    }
   }
 
   function doRestore() {
     if (!pendingRestore) return;
-    remember("バックアップから復元しました", pendingRestore, null, emptyGrowth());
+    setUndo({ label: "バックアップから復元しました", app: appSave, editing, draft });
+    if (pendingRestore.kind === "full") {
+      setAppSave(pendingRestore.app);
+    } else {
+      const legacy = pendingRestore.save;
+      setAppSave((current) => ({
+        protagonist: "kai",
+        slots: { ...current.slots, kai: saveWithoutSettings(legacy) },
+        settings: sanitizeSettings(legacy.settings),
+      }));
+    }
     setPendingRestore(null);
     setEditing(null);
     setDraft(emptyGrowth());
@@ -1681,7 +1680,7 @@ export function GrowthMemo() {
     key: "showSeedValues" | "showSeedOps" | "includeDivine" | "autoScrollSearch",
     value: boolean,
   ) {
-    setState((current) => ({ ...current, settings: { ...(current.settings ?? {}), [key]: value } }));
+    setAppSave((current) => ({ ...current, settings: { ...current.settings, [key]: value } }));
   }
 
   function togglePriority(id: StatId) {
@@ -2158,9 +2157,15 @@ export function GrowthMemo() {
   }
 
   return (
-    <main className="mx-auto min-h-dvh w-full max-w-3xl px-4 pb-16 pt-4">
+    <main
+      className="mx-auto min-h-dvh w-full max-w-3xl bg-bg px-4 pb-32 pt-4"
+      style={PROTAGONIST_THEMES[protagonist].vars as CSSProperties}
+    >
       <header className="border-b border-border pb-4">
         <h1 className="font-display text-3xl font-bold text-fg">FE万紫千紅 成長メモ</h1>
+        <p className="mt-1 text-sm font-bold" style={{ color: PROTAGONIST_THEMES[protagonist].accent }}>
+          {protagonistName(protagonist)}編
+        </p>
         {installEvent ? (
           <button
             type="button"
@@ -2725,7 +2730,9 @@ export function GrowthMemo() {
         {pendingRestore ? (
           <div className="mb-3 rounded-xl border border-border bg-surface-2 p-3">
             <p className="text-sm text-fg">
-              バックアップから復元します。今のデータはすべて入れ替わります（復元後も「元に戻す」で取り消せます）。
+              {pendingRestore.kind === "full"
+                ? "バックアップから復元します。全主人公のデータが入れ替わります（復元後も「元に戻す」で取り消せます）。"
+                : "旧形式のバックアップをカイ編のデータとして復元します。他の主人公のデータはそのままです（復元後も「元に戻す」で取り消せます）。"}
             </p>
             <div className="mt-3 flex gap-2">
               <button
@@ -2747,7 +2754,9 @@ export function GrowthMemo() {
         ) : null}
         {confirmClear ? (
           <div className="mb-3 rounded-xl border border-border bg-surface-2 p-3">
-            <p className="text-sm text-fg">全員の成長記録を消します。名簿と並び順は残ります。</p>
+            <p className="text-sm text-fg">
+              {protagonistName(protagonist)}編の全員の成長記録を消します。他の主人公のデータと、名簿・並び順は残ります。
+            </p>
             <div className="mt-3 flex gap-2">
               <button
                 type="button"
@@ -3236,6 +3245,41 @@ export function GrowthMemo() {
           onClose={() => setRecList(null)}
         />
       ) : null}
+      <nav
+        aria-label="主人公選択"
+        className="fixed inset-x-0 bottom-0 z-30 border-t border-border bg-bg pb-[env(safe-area-inset-bottom)]"
+      >
+        <div className="mx-auto grid w-full max-w-3xl grid-cols-4 gap-1 px-2 py-2">
+          {PROTAGONISTS.map((item) => {
+            const selected = item.id === protagonist;
+            const theme = PROTAGONIST_THEMES[item.id];
+            return (
+              <button
+                key={item.id}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => switchProtagonist(item.id)}
+                className={
+                  "flex h-12 items-center justify-center gap-1.5 rounded-xl border text-sm " +
+                  (selected ? "font-bold text-fg" : "border-transparent text-muted")
+                }
+                style={
+                  selected
+                    ? { borderColor: theme.accent, background: theme.vars["--color-surface-2"] }
+                    : undefined
+                }
+              >
+                <span
+                  className="size-2.5 shrink-0 rounded-full"
+                  style={{ background: theme.accent }}
+                  aria-hidden="true"
+                />
+                <span className="truncate">{item.name}編</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
     </main>
   );
 }

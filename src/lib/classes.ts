@@ -1,5 +1,5 @@
-import type { Growth, StatId, StatValues } from "@/lib/growth";
-import { statBefore } from "@/lib/growth";
+import type { Growth, StatId, StatValues } from "./growth.ts";
+import { statBefore } from "./growth.ts";
 
 export const CLASS_RANKS = ["初級", "中級", "上級", "最上級", "神将"] as const;
 export type ClassRank = (typeof CLASS_RANKS)[number];
