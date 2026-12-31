@@ -80,7 +80,7 @@ import {
   type ClassRecommendation,
   type MountSelection,
 } from "@/lib/growth-seed";
-import { ANIMAL_TYPE_LABEL, CLASS_ANIMAL, animalByName, animalsOfType, type AnimalType } from "@/lib/growth-animals";
+import { ANIMAL_TYPE_LABEL, CLASS_ANIMAL, animalByName, availableAnimalsOfType, type AnimalType } from "@/lib/growth-animals";
 import { LICENSE_SECTIONS } from "@/lib/licenses";
 import {
   createSeedScanWorker,
@@ -419,15 +419,19 @@ function ClassPicker({
 function MountPicker({
   type,
   current,
+  kaiRoute,
+  part3,
   onPick,
   onClose,
 }: {
   type: AnimalType;
   current: string | null;
+  kaiRoute: boolean;
+  part3: boolean;
   onPick: (name: string | null) => void;
   onClose: () => void;
 }) {
-  const choices = animalsOfType(type);
+  const choices = availableAnimalsOfType(type, { kaiRoute, part3 });
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
       <div
@@ -475,6 +479,9 @@ function MountPicker({
               </button>
             ))}
           </div>
+          {choices.length === 0 ? (
+            <p className="mt-3 text-sm text-muted">この編・部では選択できる{ANIMAL_TYPE_LABEL[type]}がいません。</p>
+          ) : null}
         </div>
       </div>
     </div>
@@ -1664,8 +1671,9 @@ export function GrowthMemo() {
   const prevSeedForFocus = editing === null ? null : seedFromPrevious(levels, editing);
   const nextSeedText = focusSeedValue === null ? undefined : formatSeed(stepSeed(focusSeedValue));
   const activePriorities = state.priorities?.[state.active] ?? [];
-  const currentRecs = classRecommendations(focusSeed, state.active, activeClass.name, focusLevel.after, activeClassMount, activePriorities, includeDivine);
-  const nextRecs = classRecommendations(nextSeedText, state.active, activeClass.name, focusLevel.after + 1, activeClassMount, activePriorities, includeDivine);
+  const animalOptions = { kaiRoute: protagonist === "kai", part3: state.part3 === true };
+  const currentRecs = classRecommendations(focusSeed, state.active, activeClass.name, focusLevel.after, activeClassMount, activePriorities, includeDivine, animalOptions);
+  const nextRecs = classRecommendations(nextSeedText, state.active, activeClass.name, focusLevel.after + 1, activeClassMount, activePriorities, includeDivine, animalOptions);
   const currentCount = grownStatCount(predicted);
   const currentPriorityCount = priorityGrownCount(predicted, activePriorities);
   const nextPrediction = predictGrowth(nextSeedText, state.active, activeClass.name, {
@@ -3202,6 +3210,8 @@ export function GrowthMemo() {
         <MountPicker
           type={mountBlockAnimal.type}
           current={displayMount?.animal ?? null}
+          kaiRoute={protagonist === "kai"}
+          part3={state.part3 === true}
           onPick={(name) =>
             setMount(name ? { animal: name, affection: displayMount?.animal === name ? displayMount.affection : 5 } : null)
           }

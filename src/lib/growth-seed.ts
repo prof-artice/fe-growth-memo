@@ -75,7 +75,13 @@ export function rollLevelUpDetailed(
  */
 import type { Growth, StatId } from "./growth.ts";
 import { CLASS_GROWTH, CLASS_TIER, UNIT_GROWTH, type GrowthRates } from "./growth-rates.ts";
-import { CLASS_ANIMAL, animalByName, animalsOfType } from "./growth-animals.ts";
+import {
+  CLASS_ANIMAL,
+  animalByName,
+  animalsOfType,
+  availableAnimalsOfType,
+  type AnimalType,
+} from "./growth-animals.ts";
 
 /** RNG の内部順（0:HP 1:力 2:魔力 3:技 4:速さ 5:幸運 6:守備 7:魔防 8:魅力）。 */
 export const SEED_STAT_ORDER: StatId[] = [
@@ -346,6 +352,7 @@ export function priorityGrownCount(
  * いずれかのバリアントの上がる数が今の兵種より多いか、優先能力の上がる数が
  * 今の兵種より多ければ推奨に入れる。
  * mount は今の兵種（比較の基準）の計算にだけ使う。
+ * animalOptions を渡すと、主人公・部の条件で選択できない動物は候補から外す。
  */
 export function classRecommendations(
   seedText: string | undefined,
@@ -355,7 +362,10 @@ export function classRecommendations(
   mount?: MountSelection | null,
   priorityStats?: readonly StatId[],
   includeDivine = false,
+  animalOptions?: { kaiRoute: boolean; part3: boolean },
 ): ClassRecommendation[] {
+  const animalChoices = (type: AnimalType) =>
+    animalOptions ? availableAnimalsOfType(type, animalOptions) : animalsOfType(type);
   const current = predictGrowth(seedText, unitName, currentClassName, { mount, level });
   if (!current) return [];
   const currentCount = grownStatCount(current);
@@ -365,7 +375,7 @@ export function classRecommendations(
   const currentClassAnimal = CLASS_ANIMAL[currentClassName];
   if (currentClassAnimal) {
     const switchAnimals: RecommendationVariant[] = [];
-    for (const animal of animalsOfType(currentClassAnimal.type)) {
+    for (const animal of animalChoices(currentClassAnimal.type)) {
       const animalMount: MountSelection = { animal: animal.name, affection: 5 };
       const grown = predictGrowth(seedText, unitName, currentClassName, { level, mount: animalMount });
       if (!grown) continue;
@@ -405,7 +415,7 @@ export function classRecommendations(
     const animalVariants: RecommendationVariant[] = [];
     const classAnimal = CLASS_ANIMAL[className];
     if (classAnimal) {
-      for (const animal of animalsOfType(classAnimal.type)) {
+      for (const animal of animalChoices(classAnimal.type)) {
         const animalMount: MountSelection = { animal: animal.name, affection: 5 };
         const grown = predictGrowth(seedText, unitName, className, { level, mount: animalMount });
         if (!grown) continue;
