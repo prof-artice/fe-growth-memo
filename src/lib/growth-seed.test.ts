@@ -295,6 +295,38 @@ describe("class recommendations with priorities and mount sorting", () => {
     assert.ok(!mounted.some((rec) => rec.mountSwitch));
   });
 
+  it("excludes animals unavailable for the protagonist/part from variants", () => {
+    // 飛駝兵のバリアントはオルニウス（カイ編または第三部でのみ選択可能）
+    const kai = classRecommendations("12345678", "カイ", "平民", 10, null, undefined, false, {
+      kaiRoute: true,
+      part3: false,
+    });
+    assert.deepEqual(
+      kai.find((rec) => rec.className === "飛駝兵")?.variants.map((variant) => variant.mount?.animal ?? null),
+      [null, "マジニウス", "黒羽のマジニウス"],
+    );
+    const other = classRecommendations("12345678", "カイ", "平民", 10, null, undefined, false, {
+      kaiRoute: false,
+      part3: false,
+    });
+    const camel = other.find((rec) => rec.className === "飛駝兵");
+    assert.ok(camel);
+    assert.deepEqual(
+      camel.variants.map((variant) => variant.mount?.animal ?? null),
+      [null],
+    );
+    assert.equal(camel.maxCount, 6);
+    // 第三部ならカイ編以外でも候補に出る
+    const part3 = classRecommendations("12345678", "カイ", "平民", 10, null, undefined, false, {
+      kaiRoute: false,
+      part3: true,
+    });
+    assert.deepEqual(
+      part3.find((rec) => rec.className === "飛駝兵")?.variants.map((variant) => variant.mount?.animal ?? null),
+      [null, "マジニウス", "黒羽のマジニウス"],
+    );
+  });
+
   it("recommends a class that beats the current one on priority stats alone", () => {
     const without = classRecommendations("538453DF", "カイ", "平民", 6, null);
     assert.ok(!without.some((rec) => rec.className === "呪い師"));
