@@ -54,6 +54,7 @@ import {
   type StatId,
 } from "@/lib/growth";
 import {
+  advanceSeed,
   applyClassChange,
   applySeedAt,
   classRecommendations,
@@ -957,6 +958,12 @@ export function GrowthMemo() {
   }
   const [draft, setDraft] = useState<Growth>(emptyGrowth);
   const [editing, setEditing] = useState<number | null>(null);
+  // 記録の先の予測プレビュー：新規記録の回から何レベル先を見ているか（0=通常）。
+  // Seedが設定されているときだけ進められ、記録はできない。
+  const [previewAhead, setPreviewAhead] = useState(0);
+  useEffect(() => {
+    if (editing !== null) setPreviewAhead(0);
+  }, [editing]);
   const [query, setQuery] = useState("");
   const [listening, setListening] = useState(false);
   const [voiceNote, setVoiceNote] = useState("");
@@ -1167,6 +1174,7 @@ export function GrowthMemo() {
     }
     setState((current) => ({ ...current, active: name }));
     setEditing(index);
+    setPreviewAhead(0);
     setDraft(row ? { ...row } : emptyGrowth());
     setStatDraft({});
     if (!scroll || index === null) return;
@@ -1199,6 +1207,7 @@ export function GrowthMemo() {
   }
 
   function toggleStat(id: StatId) {
+    if (previewing) return;
     if (editing === null) {
       setDraft((current) => ({ ...current, [id]: !current[id] }));
       return;
@@ -1221,6 +1230,7 @@ export function GrowthMemo() {
   }
 
   function recordLevel() {
+    if (previewing) return;
     const seed = draft.seed ?? (nextSeedCleared ? undefined : nextRecordSeed(levels) ?? undefined);
     const mountSnapshot = focusMount ? { animal: focusMount.animal, affection: focusMount.affection } : undefined;
     const rowToSave: Growth = { ...draft, className: activeClass.name, ...(seed ? { seed } : {}) };
@@ -1263,6 +1273,7 @@ export function GrowthMemo() {
       },
     });
     setEditing(undo.editing);
+    setPreviewAhead(0);
     setDraft(undo.draft);
     setUndo(null);
   }
@@ -1272,6 +1283,7 @@ export function GrowthMemo() {
     setAppSave((current) => ({ ...current, protagonist: next }));
     setUndo(null);
     setEditing(null);
+    setPreviewAhead(0);
     setDraft(emptyGrowth());
     setStatDraft({});
     setQuery("");
@@ -1300,6 +1312,7 @@ export function GrowthMemo() {
       extras: [...current.extras, extra],
     }));
     setEditing(null);
+    setPreviewAhead(0);
     setDraft(emptyGrowth());
     setQuery("");
     setVoiceNote("");
@@ -1380,6 +1393,7 @@ export function GrowthMemo() {
   }
 
   function toggleConfirmed() {
+    if (previewing) return;
     const on = !activeRow.confirmed;
     if (editing === null) {
       if (!on) {
@@ -1486,6 +1500,7 @@ export function GrowthMemo() {
       null,
       emptyGrowth(),
     );
+    setPreviewAhead(0);
     setConfirmClear(false);
     setLowNames(null);
     setStatNames(null);
@@ -1563,6 +1578,7 @@ export function GrowthMemo() {
     }
     setPendingRestore(null);
     setEditing(null);
+    setPreviewAhead(0);
     setDraft(emptyGrowth());
     setLowNames(null);
     setStatNames(null);
@@ -1627,16 +1643,24 @@ export function GrowthMemo() {
     (kind === "csv" ? csvInputRef : kind === "tsv" ? tsvInputRef : jsonInputRef).current?.click();
   }
 
-  const activeRow = editing === null ? draft : (levels[editing] ?? draft);
+  const previewing = editing === null && previewAhead > 0;
+  const activeRow = previewing ? emptyGrowth() : editing === null ? draft : (levels[editing] ?? draft);
   const nextIndex = levels.length + 1;
   const afterLevel = afterOf(state);
-  const focusIndex = editing === null ? levels.length : editing;
+  const focusIndex = editing === null ? levels.length + previewAhead : editing;
   const focusLevel = levelEnds(afterLevel, focusIndex);
   const draftingFirst = levels.length === 0;
   const activeClass = classInfo(state.classes[state.active]);
   const autoSeed = editing === null && !nextSeedCleared ? nextRecordSeed(levels) : null;
-  const focusSeed = editing === null ? (draft.seed ?? autoSeed ?? undefined) : levels[editing]?.seed;
-  const focusSeedIsAuto = editing === null && !draft.seed && !!autoSeed;
+  const draftSeed = draft.seed ?? autoSeed ?? undefined;
+  const draftSeedValue = parseSeed(draftSeed);
+  const focusSeed =
+    editing === null
+      ? draftSeedValue === null
+        ? undefined
+        : formatSeed(advanceSeed(draftSeedValue, previewAhead))
+      : levels[editing]?.seed;
+  const focusSeedIsAuto = editing === null && !previewing && !draft.seed && !!autoSeed;
   const activeMount = state.mounts[state.active] ?? null;
   const classAnimal = CLASS_ANIMAL[activeClass.name] ?? null;
   const mountFor = (className: string): MountSelection | null => {
@@ -1683,6 +1707,21 @@ export function GrowthMemo() {
   });
   const nextCount = grownStatCount(nextPrediction);
   const nextPriorityCount = priorityGrownCount(nextPrediction, activePriorities);
+  // プレビュー中は、新規記録の回からその回の直前までの予測成長を能力値表示に足す。
+  const previewGrown: Partial<Record<StatId, number>> = {};
+  if (previewing && draftSeedValue !== null) {
+    for (let step = 0; step < previewAhead; step += 1) {
+      const grown = predictGrowth(formatSeed(advanceSeed(draftSeedValue, step)), state.active, focusClassName, {
+        mount: focusMount,
+        level: afterLevel + levels.length + step,
+        part3: state.part3 === true,
+      });
+      if (!grown) continue;
+      for (const id of SEED_STAT_ORDER) {
+        if (grown[id]) previewGrown[id] = (previewGrown[id] ?? 0) + 1;
+      }
+    }
+  }
 
   function updateSetting(
     key: "showSeedValues" | "showSeedOps" | "includeDivine" | "autoScrollSearch",
@@ -1721,6 +1760,7 @@ export function GrowthMemo() {
   }
 
   function openSeedPad() {
+    if (previewing) return;
     setSeedDraft(focusSeed ?? "");
     setSeedPadOpen(true);
   }
@@ -2010,6 +2050,12 @@ export function GrowthMemo() {
   }
 
   function goLevel(delta: number) {
+    // 新規記録の回より先は、Seedがあるときだけ予測プレビューとして進める（記録は不可）。
+    if (editing === null && (previewAhead > 0 || delta > 0)) {
+      if (delta > 0 && draftSeedValue === null) return;
+      setPreviewAhead((current) => Math.max(0, current + delta));
+      return;
+    }
     const target = focusIndex + delta;
     if (target < 0 || target > levels.length) return;
     if (target === levels.length) {
@@ -2026,7 +2072,7 @@ export function GrowthMemo() {
   function shownStat(id: StatId): number | null {
     const personal = statBefore(state.stats[state.active]?.[id], levels, focusIndex, id);
     if (personal === null) return null;
-    return personal + activeClass.bonus[id];
+    return personal + (previewGrown[id] ?? 0) + activeClass.bonus[id];
   }
 
   function changeClass(name: string) {
@@ -2066,6 +2112,7 @@ export function GrowthMemo() {
         key={id}
         type="button"
         aria-pressed={on}
+        disabled={previewing}
         onClick={() => toggleStat(stat.id)}
         className={
           "flex min-h-16 flex-col items-center justify-center rounded-xl border px-1 text-sm font-medium " +
@@ -2152,6 +2199,7 @@ export function GrowthMemo() {
         type="button"
         aria-pressed={on}
         aria-label="確定済み"
+        disabled={previewing}
         onClick={toggleConfirmed}
         className={
           "flex min-h-16 flex-col items-center justify-center rounded-xl border px-1 text-sm font-medium " +
@@ -2331,19 +2379,41 @@ export function GrowthMemo() {
       <section className="mt-5 rounded-2xl border border-border bg-surface p-3" aria-label="レベルアップの記録">
         <div className="mb-3">
           <p className="text-xs text-muted">
-            {editing === null ? `${nextIndex}回目` : `${editing + 1}回目を修正`}
-            {draftingFirst ? null : "（レベルをタップで前後へ移動）"}
+            {previewing
+              ? `${nextIndex + previewAhead}回目（予測プレビュー）`
+              : editing === null
+                ? `${nextIndex}回目`
+                : `${editing + 1}回目を修正`}
+            {previewing
+              ? "（記録はできません。レベルをタップで前後へ移動）"
+              : draftingFirst
+                ? draftSeed
+                  ? "（次のレベルへで先の予測を確認）"
+                  : null
+                : "（レベルをタップで前後へ移動）"}
           </p>
           <div className="flex items-end justify-between gap-2">
             <div className="min-w-0">
-              {draftingFirst ? (
-                <LevelAfterField
-                  key={state.active}
-                  before={focusLevel.before}
-                  value={focusLevel.after}
-                  onCommit={setAfterLevel}
-                  large
-                />
+              {draftingFirst && !previewing ? (
+                <span className="inline-flex items-center gap-2">
+                  <LevelAfterField
+                    key={state.active}
+                    before={focusLevel.before}
+                    value={focusLevel.after}
+                    onCommit={setAfterLevel}
+                    large
+                  />
+                  {draftSeed ? (
+                    <button
+                      type="button"
+                      onClick={() => goLevel(1)}
+                      aria-label="次のレベルへ"
+                      className="h-12 rounded-full border border-border bg-surface-2 px-3 text-sm font-bold text-fg"
+                    >
+                      次のレベルへ
+                    </button>
+                  ) : null}
+                </span>
               ) : (
                 <p className="font-display text-3xl font-bold tabular-nums leading-tight text-fg">
                   <button
@@ -2359,7 +2429,7 @@ export function GrowthMemo() {
                   <button
                     type="button"
                     onClick={() => goLevel(1)}
-                    disabled={editing === null}
+                    disabled={editing === null && draftSeedValue === null}
                     aria-label="次のレベルへ"
                     className="disabled:text-muted/40"
                   >
@@ -2444,7 +2514,15 @@ export function GrowthMemo() {
         </div>
 
         <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {editing === null ? (
+          {previewing ? (
+            <button
+              type="button"
+              onClick={() => setPreviewAhead(0)}
+              className="h-14 rounded-xl border border-predict bg-surface-2 text-base font-bold text-fg sm:col-span-2"
+            >
+              予測プレビュー中（記録できません）— タップで記録できる回へ戻る
+            </button>
+          ) : editing === null ? (
             <button
               type="button"
               onClick={recordLevel}
@@ -2531,11 +2609,14 @@ export function GrowthMemo() {
           <button
             type="button"
             onClick={openSeedPad}
+            disabled={previewing}
             aria-expanded={seedPadOpen}
-            className="mt-1 flex h-12 w-full items-center justify-between rounded-xl border border-border bg-surface-2 px-3"
+            className="mt-1 flex h-12 w-full items-center justify-between rounded-xl border border-border bg-surface-2 px-3 disabled:cursor-not-allowed"
           >
             <span className="text-lg font-bold tabular-nums tracking-[0.2em] text-fg">{focusSeed ?? "未設定"}</span>
-            <span className="text-xs text-muted">{focusSeedIsAuto ? "前の記録から自動" : "タップで入力"}</span>
+            <span className="text-xs text-muted">
+              {previewing ? "予測プレビューのSeed" : focusSeedIsAuto ? "前の記録から自動" : "タップで入力"}
+            </span>
           </button>
           {seedPadOpen ? (
             <div className="mt-2 rounded-xl border border-border bg-surface-2 p-2">
@@ -2589,7 +2670,7 @@ export function GrowthMemo() {
                 <button
                   type="button"
                   onClick={skipSeed}
-                  disabled={focusSeedValue === null}
+                  disabled={previewing || focusSeedValue === null}
                   className="h-11 rounded-xl border border-border bg-surface-2 text-sm font-bold text-fg disabled:cursor-not-allowed disabled:text-muted"
                 >
                   Seedを1つ飛ばす
@@ -2597,7 +2678,7 @@ export function GrowthMemo() {
                 <button
                   type="button"
                   onClick={fillSeedFromPrevious}
-                  disabled={editing === null ? !autoSeed : !prevSeedForFocus}
+                  disabled={previewing || (editing === null ? !autoSeed : !prevSeedForFocus)}
                   className="h-11 rounded-xl border border-border bg-surface-2 text-sm font-bold text-fg disabled:cursor-not-allowed disabled:text-muted"
                 >
                   前シードから自動計算
@@ -2607,7 +2688,7 @@ export function GrowthMemo() {
                 <button
                   type="button"
                   onClick={deleteSeed}
-                  disabled={editing === null ? !draft.seed && !autoSeed : !levels[editing]?.seed}
+                  disabled={previewing || (editing === null ? !draft.seed && !autoSeed : !levels[editing]?.seed)}
                   className="h-10 w-full rounded-xl border border-border bg-surface-2 text-xs font-bold text-fg disabled:cursor-not-allowed disabled:text-muted"
                 >
                   Seedを削除
